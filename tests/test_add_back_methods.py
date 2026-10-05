@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from pipeline.s1_initial_state.add_back_methods import (
+    DEFAULT_RULE,
     METHOD_PRIORITY,
     AddBackMethod,
     ConsensusRule,
@@ -53,6 +54,24 @@ def test_at_least_two_refuses_to_run_on_fewer_than_two_methods():
     # With one method run, "any two agree" would silently add nothing back.
     with pytest.raises(ValueError, match="at least two"):
         masks(bookends=[T, F]).combine(ConsensusRule.AT_LEAST_TWO)
+
+
+def test_bookends_alone_or_obata_and_hansen_together_add_and_a_lone_spectral_method_does_not():
+    # bookends only, bookends+obata, obata+hansen, obata only, hansen only, none
+    m = masks(bookends=[T, T, F, F, F, F], obata=[F, T, T, T, F, F], hansen=[F, F, T, F, T, F])
+    assert m.combine(ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN).tolist() == [T, T, T, F, F, F]
+
+
+@pytest.mark.parametrize("pending", ["bookends", "obata", "hansen"])
+def test_bookends_or_obata_and_hansen_refuses_while_any_of_its_three_methods_is_pending(pending):
+    ran = {name: [T, F] for name in ("bookends", "obata", "hansen") if name != pending}
+    with pytest.raises(ValueError, match="pending"):
+        masks(**ran).combine(ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN)
+
+
+def test_the_default_rule_is_bookends_or_obata_and_hansen():
+    assert DEFAULT_RULE is ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN
+    assert ConsensusRule("bookends_or_obata_and_hansen") is DEFAULT_RULE
 
 
 def test_no_method_run_is_an_error_for_every_rule():

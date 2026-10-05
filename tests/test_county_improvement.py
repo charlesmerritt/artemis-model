@@ -10,13 +10,16 @@ from rasterio.transform import Affine
 
 from pipeline.s1_initial_state.add_back_methods import AddBackMethod, ConsensusRule, MethodMasks
 from pipeline.s1_initial_state.county_improvement import (
+    DEFAULT_WINDOW,
     OUTSIDE,
+    DisturbanceWindow,
     Grid,
     TreeMapProvenance as TP,
     county_summary,
     gate_rejections,
     hansen_rule,
     improve_block,
+    improve_county,
     obata_rule,
     Inputs,
     read_on_grid,
@@ -35,7 +38,8 @@ MODES = {1: M.SCALED_YOUNG, 2: M.DONOR_AS_IS, 3: M.SCALED_YOUNG, 4: M.SCALED_YOU
 PX = 0.2224  # acres per pixel
 
 
-def block(tm, land=None, bookends=None, obata=None, nwos=None, strata=None, eligible=None, **kw):
+def block(tm, land=None, bookends=None, obata=None, nwos=None, strata=None, eligible=None,
+          patch_blocked=None, **kw):
     tm = np.array(tm, dtype=np.uint32)
     land = np.ones(tm.shape, dtype=bool) if land is None else np.array(land, dtype=bool)
     # Default S2 (tree at both bookends): donor as is, provenance 2.
@@ -50,6 +54,8 @@ def block(tm, land=None, bookends=None, obata=None, nwos=None, strata=None, elig
     kw.setdefault("stratum_modes", MODES)
     if eligible is not None:
         kw["eligible"] = np.array(eligible, dtype=bool)
+    if patch_blocked is not None:
+        kw["patch_blocked"] = np.array(patch_blocked, dtype=bool)
     return improve_block(tm, land, masks, strata, nwos, **kw)
 
 
@@ -168,15 +174,80 @@ def test_county_summary_counts_added_back_acres_by_mode_and_both_as_holes():
     assert s["hole_acres"] == pytest.approx(round(5 * PX, 1))   # 3 added back + 2 still unmapped
 
 
-def test_obata_rule_accepts_cuts_dated_2010_through_2022():
-    years = np.array([0, 2009, 2010, 2016, 2022, 2023])
-    assert obata_rule(years).tolist() == [False, False, True, True, True, False]
+def test_obata_rule_accepts_cuts_dated_2012_through_2022_by_default():
+    years = np.array([0, 2010, 2011, 2012, 2016, 2022, 2023])
+    assert obata_rule(years).tolist() == [False, False, False, True, True, True, False]
 
 
-def test_hansen_rule_needs_loss_2001_2022_on_ground_that_was_30pct_canopy():
-    lossyear = np.array([0, 1, 22, 23, 10])
-    cover = np.array([90, 90, 30, 90, 29])
-    assert hansen_rule(lossyear, cover).tolist() == [False, True, True, False, False]
+def test_hansen_rule_needs_loss_2012_2022_on_ground_that_was_30pct_canopy_by_default():
+    lossyear = np.array([0, 1, 11, 12, 22, 23, 15])
+    cover = np.array([90, 90, 90, 90, 30, 90, 29])
+    assert hansen_rule(lossyear, cover).tolist() == [False, False, False, True, True, False, False]
+
+
+def test_the_v1_to_v3_window_dates_obata_from_2010_and_hansen_from_2001():
+    legacy = DisturbanceWindow.OBATA_2010_HANSEN_2001
+    assert obata_rule(np.array([2009, 2010, 2022, 2023]), legacy).tolist() == [False, True, True, False]
+    assert hansen_rule(np.array([0, 1, 22, 23]), np.full(4, 90), legacy).tolist() == [False, True, True, False]
+
+
+def test_the_default_window_is_2012_through_2022_for_both_detectors():
+    assert DEFAULT_WINDOW is DisturbanceWindow.Y2012_2022
+    assert DEFAULT_WINDOW.obata_years == (2012, 2022)
+    assert DEFAULT_WINDOW.hansen_lossyear == (12, 22)
+    assert DisturbanceWindow("2012_2022") is DEFAULT_WINDOW
+
+
+def test_improve_county_defaults_to_the_v4_decision():
+    import inspect
+
+    defaults = {k: v.default for k, v in inspect.signature(improve_county).parameters.items()}
+    assert defaults["rule"] is ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN
+    assert defaults["evt_gate"] is EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4
+    assert defaults["window"] is DisturbanceWindow.Y2012_2022
+
+
+def test_a_patch_touching_a_quarry_is_dropped_whole_and_one_that_does_not_is_kept():
+    # Left patch (3 px) has one pixel on a quarry-adjacent cell; right patch is clear.
+    r = block([[7, 0, 0, 0, 7, 0, 0, 7]],
+              bookends=[[0, 1, 1, 1, 0, 1, 1, 0]],
+              patch_blocked=[[1, 1, 0, 0, 0, 0, 0, 0]])
+    assert r.provenance[0].tolist() == [TP.PUBLISHED] + [TP.UNMAPPED_LAND] * 3 + [
+        TP.PUBLISHED, TP.ADDED_BACK, TP.ADDED_BACK, TP.PUBLISHED]
+    assert r.patch_rejected[0].tolist() == [False, True, True, True, False, False, False, False]
+
+
+def test_a_patch_is_eight_connected_so_a_diagonal_touch_drops_all_of_it():
+    r = block([[7, 0, 7],
+               [7, 7, 0]],
+              bookends=[[0, 1, 0],
+                        [0, 0, 1]],
+              patch_blocked=[[0, 0, 0],
+                             [0, 0, 1]])
+    assert TP.added_back(r.provenance).sum() == 0
+    assert r.patch_rejected.sum() == 2
+
+
+def test_the_quarry_gate_drops_patches_after_the_minimum_area_not_pixels_before_it():
+    # Gating pixels first would leave a 2-pixel patch that clears a 2-pixel MMU.
+    r = block([[7, 0, 0, 0, 7]], bookends=[[0, 1, 1, 1, 0]],
+              patch_blocked=[[0, 1, 0, 0, 0]], min_acres=2 * PX)
+    assert TP.added_back(r.provenance).sum() == 0
+
+
+def test_county_summary_records_the_window_and_the_acres_the_patch_rule_dropped():
+    r = block([[7, 0, 0, 7, 0, 7]], bookends=[[0, 1, 1, 0, 1, 0]],
+              patch_blocked=[[0, 0, 1, 0, 0, 0]])
+    whole = (slice(None), slice(None))
+    shape = r.provenance.shape
+    s = county_summary("12003", r, np.zeros(shape, dtype=np.uint8), np.ones(shape, dtype=bool),
+                       whole, np.zeros(shape, dtype=bool), ConsensusRule.UNION, 0.0, "all_forest",
+                       63, pd.DataFrame(r.assignments.assign(county_pixels=1)),
+                       evt_gate=EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4,
+                       window=DisturbanceWindow.Y2012_2022)
+    assert s["disturbance_window"] == "2012_2022"
+    assert s["evt_gate"]["patch_rejected_acres"] == round(2 * PX, 1)
+    assert s["added_back_acres"] == round(PX, 1)
 
 
 def _write(path, values, transform, nodata):
@@ -219,8 +290,10 @@ def county(fips, name, acres, credit, young):
                    added_back_credit_acres={"bookends": credit, "hansen_loss": None},
                    added_back_acres_by_mode={"scaled_young": young},
                    methods={"bookends": {"status": "ok"}, "hansen_loss": {"status": "missing"}},
+                   disturbance_window="2012_2022",
                    evt_gate={"policy": "evt2022_agriculture_developed_v2",
-                             "raw_proposal_acres": acres, "rejected_acres": credit})
+                             "raw_proposal_acres": acres, "rejected_acres": credit,
+                             "patch_rejected_acres": young})
     return summary
 
 
@@ -235,7 +308,9 @@ def test_county_summaries_sum_to_the_aoi_total_keeping_a_missing_method_missing(
     assert total["methods"] == {"bookends": "ok", "hansen_loss": "missing"}
     assert total["rule"] == "union"
     assert total["evt_gate"] == {"policy": "evt2022_agriculture_developed_v2",
-                                 "raw_proposal_acres": 3.1, "rejected_acres": 5.0}
+                                 "raw_proposal_acres": 3.1, "rejected_acres": 5.0,
+                                 "patch_rejected_acres": 1.8}
+    assert total["disturbance_window"] == "2012_2022"
 
 
 def test_county_summary_records_the_gate_and_what_it_rejected():
@@ -249,7 +324,8 @@ def test_county_summary_records_the_gate_and_what_it_rejected():
                        evt_gate=EvtGatePolicy.AGRICULTURE_V1)
     assert s["evt_gate"] == {"policy": "evt2022_agriculture_v1",
                              "raw_proposal_acres": round(3 * PX, 1),
-                             "rejected_acres": round(2 * PX, 1)}
+                             "rejected_acres": round(2 * PX, 1),
+                             "patch_rejected_acres": 0.0}
 
 
 LEGEND = pd.DataFrame({"VALUE": [7755, 7296, 9001],
@@ -278,10 +354,12 @@ def test_gate_rejections_sum_over_counties_by_evt_class():
 
 def test_the_run_manifest_records_the_gate_rule_and_inputs():
     total = {"counties": ["12003 Baker"], "rule": "union", "methods": {"bookends": "run"},
+             "disturbance_window": "2012_2022",
              "evt_gate": {"policy": "evt2022_agriculture_developed_v2", "rejected_acres": 1.0}}
     m = run_manifest(total, Inputs(hansen=Path("/x/hansen.tif")))
     assert m["evt_gate"] == "evt2022_agriculture_developed_v2"
     assert m["rule"] == "union" and m["counties"] == ["12003 Baker"]
+    assert m["disturbance_window"] == "2012_2022"
     assert m["inputs"]["hansen"] == "/x/hansen.tif" and m["inputs"]["obata"] is None
 
 

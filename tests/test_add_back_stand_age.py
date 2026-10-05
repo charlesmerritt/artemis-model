@@ -17,7 +17,7 @@ from pipeline.s1_initial_state.add_back_stand_age import (
     stand_age_table,
     write_stand_age,
 )
-from pipeline.s1_initial_state.county_improvement import TreeMapProvenance as TP
+from pipeline.s1_initial_state.county_improvement import DisturbanceWindow, TreeMapProvenance as TP
 
 PX = 0.2224  # acres per pixel
 def test_the_cut_year_is_the_latest_year_either_detector_dates():
@@ -34,6 +34,15 @@ def test_a_detection_after_2022_or_before_its_detectors_window_does_not_date_the
     year, detector = cut_year(obata, lossyear)
     assert year.tolist() == [0, 0, 0]
     assert detector.tolist() == [0, 0, 0]
+
+
+def test_the_default_window_dates_only_2012_through_2022_and_the_v1_window_from_2010_and_2001():
+    obata = np.array([2011, 0, 2012])
+    lossyear = np.array([0, 11, 0])
+    year, _ = cut_year(obata, lossyear)
+    assert year.tolist() == [0, 0, 2012]
+    year, _ = cut_year(obata, lossyear, DisturbanceWindow.OBATA_2010_HANSEN_2001)
+    assert year.tolist() == [2011, 2011, 2012]
 
 
 def test_a_detector_that_has_not_run_dates_nothing():
@@ -115,3 +124,20 @@ def test_write_stand_age_reads_a_run_and_writes_the_cut_year_raster_and_the_tabl
     saved = pd.read_csv(run / "add_back_stand_age.csv")
     assert saved["pixels"].sum() == 2 + 1                  # two union rows, one two-method row
     assert list(table.columns) == ["agreement", "stand_age", "age_class", "pixels", "acres"]
+
+
+def test_write_stand_age_dates_with_the_window_it_is_given(tmp_path):
+    t = Affine(30, 0, 0, 0, -30, 30)
+    run = tmp_path / "aoi_5county"
+    run.mkdir()
+    _write(run / "treemap2022_provenance.tif", np.array([[TP.ADDED_BACK_YOUNG]], dtype=np.uint8), t, 255)
+    _write(run / "add_back_method_bits.tif", np.array([[1]], dtype=np.uint8), t, 255)
+    hansen = tmp_path / "hansen.tif"
+    _write(hansen, np.array([[[5]], [[90]]], dtype=np.uint8), t, None)
+
+    write_stand_age(run, hansen=hansen)
+    with rasterio.open(run / "add_back_cut_year.tif") as src:
+        assert src.read(1).tolist() == [[0]]
+    write_stand_age(run, hansen=hansen, window=DisturbanceWindow.OBATA_2010_HANSEN_2001)
+    with rasterio.open(run / "add_back_cut_year.tif") as src:
+        assert src.read(1).tolist() == [[2005]]

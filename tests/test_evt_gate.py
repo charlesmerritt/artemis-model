@@ -6,10 +6,13 @@ import numpy as np
 import pandas as pd
 
 from pipeline.s1_initial_state.evt_gate import (
+    DEFAULT_EVT_GATE,
     DEVELOPED_BLOCKED,
     PASTURE_BLOCKED,
+    QUARRY_PATCH_BLOCKED,
     EvtGatePolicy,
     eligibility,
+    patch_blocking,
 )
 
 # The published v1 run's legend (improved-rasters-evt2022-gated/aoi_5county/), which
@@ -85,3 +88,37 @@ def test_v3_is_v2_with_eastern_warm_temperate_pasture_and_hay_blocked():
 def test_v3_eligibility_rejects_7997_and_keeps_forest():
     evt = np.array([7997, 7296, 9001])
     assert eligibility(evt, LEGEND, EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_V3).tolist() == [False, False, True]
+
+
+def test_v4_lets_the_same_pixels_through_as_v3():
+    published = pd.read_csv(PUBLISHED_V1)
+    v3 = set(EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_V3.eligible_codes(published))
+    v4 = set(EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4.eligible_codes(published))
+    assert v4 == v3
+    assert 7295 in v4    # a quarry pixel is eligible; v4 gates the patch that touches it
+
+
+def test_v4_is_the_default_and_its_value_is_recorded_in_run_summaries():
+    assert EvtGatePolicy("evt2022_agriculture_developed_pasture_quarry_v4") is DEFAULT_EVT_GATE
+    assert DEFAULT_EVT_GATE is EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4
+
+
+def test_only_v4_gates_patches_and_it_gates_those_touching_a_quarry():
+    assert QUARRY_PATCH_BLOCKED == (7295,)
+    assert EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4.patch_blocked_codes == (7295,)
+    for policy in set(EvtGatePolicy) - {EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4}:
+        assert policy.patch_blocked_codes == ()
+
+
+def test_patch_blocking_marks_quarry_pixels_and_their_eight_neighbours():
+    evt = np.full((5, 5), 9001)
+    evt[2, 2] = 7295
+    blocked = patch_blocking(evt, EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4)
+    expected = np.zeros((5, 5), dtype=bool)
+    expected[1:4, 1:4] = True    # the quarry pixel and its 8 neighbours, diagonals included
+    assert blocked.tolist() == expected.tolist()
+
+
+def test_patch_blocking_is_empty_under_a_gate_without_a_patch_rule():
+    evt = np.array([[7295, 9001]])
+    assert not patch_blocking(evt, EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_V3).any()

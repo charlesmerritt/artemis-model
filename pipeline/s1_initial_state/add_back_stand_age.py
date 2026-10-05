@@ -8,8 +8,8 @@ aged without being rebuilt:
 
     uv run python -m pipeline.s1_initial_state.add_back_stand_age <run>/aoi_5county --obata-tif <lastDist.tif> --hansen-tif <hansen_aoi.tif>
 
-- **Cut year.** The latest year Obata (``lastDist``, 2010-2022) or Hansen (``lossyear``,
-  2001-2022) detects. Hansen's 30% canopy-in-2000 gate decides whether Hansen *proposes*
+- **Cut year.** The latest year Obata (``lastDist``) or Hansen (``lossyear``) detects
+  inside the run's ``DisturbanceWindow`` (default 2012-2022 for both). Hansen's 30% canopy-in-2000 gate decides whether Hansen *proposes*
   a pixel, not whether its loss *dates* one: ground that was sparse in 2000 and lost
   canopy later was still cut then (2,185 ac of the gated union run). Where the two
   detectors disagree by more than 2 years a spectral tie-break is owed (#90); until it
@@ -49,10 +49,12 @@ import rasterio
 
 from pipeline.s1_initial_state.add_back_methods import METHOD_BIT, ConsensusRule
 from pipeline.s1_initial_state.county_improvement import (
+    DEFAULT_WINDOW,
+    DisturbanceWindow,
     Grid,
     TreeMapProvenance,
     _write,
-    HANSEN_LOSSYEAR,
+    hansen_dated,
     obata_rule,
     read_on_grid,
 )
@@ -74,8 +76,8 @@ class CutYearDetector(IntFlag):
     HANSEN = 2
 
 
-def cut_year(obata: np.ndarray | None,
-             hansen_lossyear: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+def cut_year(obata: np.ndarray | None, hansen_lossyear: np.ndarray | None,
+             window: DisturbanceWindow = DEFAULT_WINDOW) -> tuple[np.ndarray, np.ndarray]:
     """The latest year either detector dates (0 where neither does), and which dates it.
 
     ``obata`` is geepipe ``lastDist``; ``hansen_lossyear`` counts years since 2000. A
@@ -83,11 +85,10 @@ def cut_year(obata: np.ndarray | None,
     """
     years: dict[CutYearDetector, np.ndarray] = {}
     if obata is not None:
-        years[CutYearDetector.OBATA] = np.where(obata_rule(obata), obata, 0)
+        years[CutYearDetector.OBATA] = np.where(obata_rule(obata, window), obata, 0)
     if hansen_lossyear is not None:
-        dated = (hansen_lossyear >= HANSEN_LOSSYEAR[0]) & (hansen_lossyear <= HANSEN_LOSSYEAR[1])
         years[CutYearDetector.HANSEN] = np.where(
-            dated, hansen_lossyear.astype(np.uint16) + HANSEN_BASE_YEAR, 0)
+            hansen_dated(hansen_lossyear, window), hansen_lossyear.astype(np.uint16) + HANSEN_BASE_YEAR, 0)
     if not years:
         raise ValueError("no detector has run: supply Obata, Hansen or both")
     latest = np.maximum.reduce(list(years.values())).astype(np.uint16)
@@ -142,7 +143,8 @@ def stand_age_table(years: np.ndarray, provenance: np.ndarray, method_bits: np.n
 
 
 def write_stand_age(run_dir: Path, *, obata: Path | None = None, hansen: Path | None = None,
-                    starts: Sequence[int] = DEFAULT_AGE_CLASS_STARTS) -> pd.DataFrame:
+                    starts: Sequence[int] = DEFAULT_AGE_CLASS_STARTS,
+                    window: DisturbanceWindow = DEFAULT_WINDOW) -> pd.DataFrame:
     """Date and age a run folder's add-back pixels; write the rasters and the table into it."""
     with rasterio.open(run_dir / "treemap2022_provenance.tif") as src:
         provenance = src.read(1)
@@ -151,7 +153,8 @@ def write_stand_age(run_dir: Path, *, obata: Path | None = None, hansen: Path | 
         bits = src.read(1)
     years, detector = cut_year(
         None if obata is None else read_on_grid(obata, grid, fill=0),
-        None if hansen is None else read_on_grid(hansen, grid, fill=0))       # band 1 lossyear
+        None if hansen is None else read_on_grid(hansen, grid, fill=0),       # band 1 lossyear
+        window)
     not_added = ~TreeMapProvenance.added_back(provenance)
     years[not_added] = 0
     detector[not_added] = 0
@@ -177,9 +180,12 @@ def main() -> None:
     parser.add_argument("--age-class-starts", type=int, nargs="+",
                         default=list(DEFAULT_AGE_CLASS_STARTS),
                         help="first year of each age class; the last is open-ended")
+    parser.add_argument("--window", type=DisturbanceWindow, default=DEFAULT_WINDOW,
+                        choices=list(DisturbanceWindow),
+                        help="cut years the detectors date from; match the run's (default: 2012-2022)")
     args = parser.parse_args()
     table = write_stand_age(args.run_dir, obata=args.obata_tif, hansen=args.hansen_tif,
-                            starts=args.age_class_starts)
+                            starts=args.age_class_starts, window=args.window)
     by_class = table.pivot_table(index="age_class", columns="agreement", values="acres",
                                  aggfunc="sum", sort=False)
     print(by_class.round(0).to_string())

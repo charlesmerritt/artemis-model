@@ -17,9 +17,11 @@ Per county:
    run when their rasters are supplied (``--obata-tif``, ``--hansen-tif``); otherwise
    they are pending.
 4. **Decision.** The EVT 2022 gate (:mod:`evt_gate`, ``--evt-gate``, default
-   ``evt2022_agriculture_developed_pasture_v3``) limits every method's proposals to eligible
-   LANDFIRE 2022 classes. ``ConsensusRule`` then combines them, and the 5 ac minimum patch
-   area applies.
+   ``evt2022_agriculture_developed_pasture_quarry_v4``) limits every method's proposals to
+   eligible LANDFIRE 2022 classes. ``ConsensusRule`` (default: bookends, or Obata and
+   Hansen together) then combines them, and the 5 ac minimum patch area applies. Last, the
+   gate's patch rule drops whole any patch touching a quarry (7295). Obata and Hansen
+   propose cuts dated inside the ``DisturbanceWindow`` (default 2012-2022).
 5. **Vegetation.** Each accepted patch takes the modal TreeMap plot (``TM_ID``) in the
    nearest ring that has any (:func:`impute_establishment.donor_assignments`). Its
    bookend stratum sets the establishment mode (``config/establishment.yaml``): a cut
@@ -33,7 +35,8 @@ Outputs, one folder per county under ``/mnt/d/improved-rasters/counties/<fips>_<
 ``treemap2022_{published,improved,provenance}.tif``,
 ``nwos2022_{published,improved,provenance}.tif``, ``add_back_method_bits.tif`` (after the
 gate) and ``add_back_method_bits_raw.tif`` (before it), ``evt2022_add_back_eligible.tif``,
-``evt2022_gate_rejected.tif``, ``evt2022_gate_rejections.csv``, ``bookend_strata.tif``,
+``evt2022_gate_rejected.tif``, ``evt2022_patch_rejected.tif``,
+``evt2022_gate_rejections.csv``, ``bookend_strata.tif``,
 ``establishment_patches.csv`` and ``summary.json``. ``stitch`` writes the same rasters and
 rejections for the AOI under ``aoi_5county/``, a ``manifest.json`` naming the gate, plus
 ``establishment_tree_lists.csv`` keyed by ``(TM_ID, establishment_mode)`` and, in its
@@ -67,6 +70,7 @@ from rasterio.windows import Window
 from pipeline.ids import as_id_series, read_id_csv
 from pipeline.spatial_ref import project_crs
 from pipeline.s1_initial_state.add_back_methods import (
+    DEFAULT_RULE,
     METHOD_PRIORITY,
     AddBackMethod,
     ConsensusRule,
@@ -74,7 +78,12 @@ from pipeline.s1_initial_state.add_back_methods import (
     method_bits,
     priority_attribution,
 )
-from pipeline.s1_initial_state.evt_gate import EvtGatePolicy, eligibility
+from pipeline.s1_initial_state.evt_gate import (
+    DEFAULT_EVT_GATE,
+    EvtGatePolicy,
+    eligibility,
+    patch_blocking,
+)
 from pipeline.s1_initial_state.finalize_add_back import ACRES_PER_PIXEL, apply_mmu
 from pipeline.s1_initial_state.impute_establishment import (
     EstablishmentMode,
@@ -108,9 +117,27 @@ PAD_PX = 64          # wider than the widest donor ring (63 px) and any sub-MMU 
 OUTSIDE = 255        # uint8 nodata outside the county
 PIXEL = 30.0
 
-OBATA_YEARS = (2010, 2022)   # cut dated inside the run's window, capped at the TreeMap vintage
-HANSEN_LOSSYEAR = (1, 22)    # 2001-2022, stored as years since 2000
 HANSEN_TREECOVER_MIN = 30    # only ground that carried canopy in 2000
+
+
+class DisturbanceWindow(StrEnum):
+    """The cut years Obata and Hansen may propose (and date) a pixel from, capped at the TreeMap vintage."""
+
+    OBATA_2010_HANSEN_2001 = "obata2010_hansen2001_2022"   # the v1-v3 runs
+    Y2012_2022 = "2012_2022"                               # both detectors, the decade before 2022
+
+    @property
+    def obata_years(self) -> tuple[int, int]:
+        """First and last ``lastDist`` year."""
+        return (2010, 2022) if self is DisturbanceWindow.OBATA_2010_HANSEN_2001 else (2012, 2022)
+
+    @property
+    def hansen_lossyear(self) -> tuple[int, int]:
+        """First and last ``lossyear``, stored as years since 2000."""
+        return (1, 22) if self is DisturbanceWindow.OBATA_2010_HANSEN_2001 else (12, 22)
+
+
+DEFAULT_WINDOW = DisturbanceWindow.Y2012_2022
 
 
 class Stage(StrEnum):
@@ -200,13 +227,20 @@ def read_on_grid(path: Path, grid: Grid, *, fill, indexes: int | list[int] = 1) 
     return out[0] if isinstance(indexes, int) else out
 
 
-def obata_rule(last_disturbance_year: np.ndarray) -> np.ndarray:
-    return (last_disturbance_year >= OBATA_YEARS[0]) & (last_disturbance_year <= OBATA_YEARS[1])
+def obata_rule(last_disturbance_year: np.ndarray,
+               window: DisturbanceWindow = DEFAULT_WINDOW) -> np.ndarray:
+    first, last = window.obata_years
+    return (last_disturbance_year >= first) & (last_disturbance_year <= last)
 
 
-def hansen_rule(lossyear: np.ndarray, treecover2000: np.ndarray) -> np.ndarray:
-    return ((lossyear >= HANSEN_LOSSYEAR[0]) & (lossyear <= HANSEN_LOSSYEAR[1])
-            & (treecover2000 >= HANSEN_TREECOVER_MIN))
+def hansen_dated(lossyear: np.ndarray, window: DisturbanceWindow = DEFAULT_WINDOW) -> np.ndarray:
+    first, last = window.hansen_lossyear
+    return (lossyear >= first) & (lossyear <= last)
+
+
+def hansen_rule(lossyear: np.ndarray, treecover2000: np.ndarray,
+                window: DisturbanceWindow = DEFAULT_WINDOW) -> np.ndarray:
+    return hansen_dated(lossyear, window) & (treecover2000 >= HANSEN_TREECOVER_MIN)
 
 
 def stamp_donors(ids: np.ndarray, labels: np.ndarray, assignments: pd.DataFrame) -> np.ndarray:
@@ -249,6 +283,7 @@ class BlockResult:
     assignments: pd.DataFrame          # patch -> donor
     labels: np.ndarray                 # accepted-patch labels, indexing ``assignments``
     masks: MethodMasks = field(repr=False)
+    patch_rejected: np.ndarray | None = None   # bool: in an accepted patch the gate's patch rule dropped
 
     @property
     def gate_rejected(self) -> np.ndarray:
@@ -265,19 +300,28 @@ def improve_block(tm_ids: np.ndarray, land: np.ndarray, masks: MethodMasks, stra
                   stratum_modes: Mapping[int, EstablishmentMode],
                   scope: OwnershipRepairScope = OwnershipRepairScope.ALL_FOREST,
                   reach: float = MAX_DISTANCE_PX,
-                  eligible: np.ndarray | None = None) -> BlockResult:
+                  eligible: np.ndarray | None = None,
+                  patch_blocked: np.ndarray | None = None) -> BlockResult:
     """Decide, fill and re-own the holes of one block. ``tm_ids`` is 0 where TreeMap has no plot.
 
     ``stratum_modes`` maps a patch's bookend stratum to its establishment mode; a stratum
     it does not list is ``scaled_young`` (:func:`impute_establishment.mode_for_stratum`).
     ``eligible`` is the EVT gate (:func:`evt_gate.eligibility`): every method's proposals
     are limited to it before the rule and the minimum patch area. ``None`` gates nothing.
+    ``patch_blocked`` is the gate's patch rule (:func:`evt_gate.patch_blocking`): after the
+    minimum patch area, an accepted patch with any pixel on it is dropped whole.
     """
     hole = (tm_ids == 0) & land
     raw_bits = method_bits(masks) * hole
     if eligible is not None:
         masks = masks.restricted_to(eligible)
     accepted = apply_mmu(masks.combine(rule) & hole, min_acres) & hole
+    patch_rejected = np.zeros(accepted.shape, dtype=bool)
+    if patch_blocked is not None:
+        labels, _ = label_patches(accepted)
+        touching = np.unique(labels[patch_blocked & accepted])
+        patch_rejected = np.isin(labels, touching[touching > 0])
+        accepted &= ~patch_rejected
     labels, n_patches = label_patches(accepted)
     improved = tm_ids.copy()
     if n_patches:
@@ -296,7 +340,7 @@ def improve_block(tm_ids: np.ndarray, land: np.ndarray, masks: MethodMasks, stra
     ownership, ownership_provenance = repair_ownership(
         nwos, improved > 0, added_back, scope=scope, max_distance_px=reach)
     return BlockResult(improved, provenance, method_bits(masks) * hole, raw_bits, added_back,
-                       ownership, ownership_provenance, assignments, labels, masks)
+                       ownership, ownership_provenance, assignments, labels, masks, patch_rejected)
 
 
 # ── one county ──────────────────────────────────────────────────────────────────────────
@@ -315,15 +359,17 @@ def county_dir(out_root: Path, fips: str) -> Path:
     return out_root / "counties" / f"{fips}_{AOI_COUNTIES.get(fips, fips).lower()}"
 
 
-def _method_masks(inputs: Inputs, grid: Grid, strata, hole, scored, gate) -> MethodMasks:
+def _method_masks(inputs: Inputs, grid: Grid, strata, hole, scored, gate,
+                  window: DisturbanceWindow) -> MethodMasks:
     masks: dict[AddBackMethod, np.ndarray | None] = {
         AddBackMethod.BOOKENDS: scored_add_back(strata, hole, scored, gate, min_acres=0.0),
     }
     if inputs.obata is not None:
-        masks[AddBackMethod.OBATA_DISTURBANCE] = obata_rule(read_on_grid(inputs.obata, grid, fill=0)) & hole
+        last_dist = read_on_grid(inputs.obata, grid, fill=0)
+        masks[AddBackMethod.OBATA_DISTURBANCE] = obata_rule(last_dist, window) & hole
     if inputs.hansen is not None:
         loss, cover = read_on_grid(inputs.hansen, grid, fill=0, indexes=[1, 2])
-        masks[AddBackMethod.HANSEN_LOSS] = hansen_rule(loss, cover) & hole
+        masks[AddBackMethod.HANSEN_LOSS] = hansen_rule(loss, cover, window) & hole
     return MethodMasks(masks)
 
 
@@ -349,11 +395,12 @@ def _write(path: Path, values: np.ndarray, transform: Affine, nodata, descriptio
 
 
 def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_ROOT, *,
-                   rule: ConsensusRule = ConsensusRule.UNION, min_acres: float = 5.0,
+                   rule: ConsensusRule = DEFAULT_RULE, min_acres: float = 5.0,
                    scope: OwnershipRepairScope = OwnershipRepairScope.ALL_FOREST,
                    reach: float = MAX_DISTANCE_PX,
                    stratum_modes: Mapping[int, EstablishmentMode] | None = None,
-                   evt_gate: EvtGatePolicy = EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_V3) -> dict:
+                   evt_gate: EvtGatePolicy = DEFAULT_EVT_GATE,
+                   window: DisturbanceWindow = DEFAULT_WINDOW) -> dict:
     if stratum_modes is None:
         stratum_modes = load_establishment_policy().stratum_modes
     geom = load_county(inputs.counties, fips)
@@ -375,12 +422,13 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
     strata[~hole] = 0
     scored = read_on_grid(inputs.scored, grid, fill=0, indexes=[1, 2])
     gate = GatedScores.from_model_json(inputs.model)
-    masks = _method_masks(inputs, grid, strata, hole, scored, gate)
+    masks = _method_masks(inputs, grid, strata, hole, scored, gate, window)
     nwos = read_on_grid(inputs.ownership, grid, fill=NWOS_NODATA)
     eligible = eligibility(evt[2022], legends[2022], evt_gate)
 
     r = improve_block(tm_ids, land, masks, strata, nwos, rule=rule, min_acres=min_acres,
-                      stratum_modes=stratum_modes, scope=scope, reach=reach, eligible=eligible)
+                      stratum_modes=stratum_modes, scope=scope, reach=reach, eligible=eligible,
+                      patch_blocked=patch_blocking(evt[2022], evt_gate))
 
     # Crop the padding away and mask to the county.
     crop = (slice(PAD_PX, -PAD_PX), slice(PAD_PX, -PAD_PX))
@@ -415,6 +463,8 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
                                           f"1 EVT 2022 class eligible under {evt_gate}"),
         "evt2022_gate_rejected.tif": (county(rejected.astype(np.uint8), OUTSIDE), OUTSIDE,
                                       f"1 a method proposed the pixel and {evt_gate} rejected it"),
+        "evt2022_patch_rejected.tif": (county(r.patch_rejected.astype(np.uint8), OUTSIDE), OUTSIDE,
+                                       f"1 in an accepted patch {evt_gate}'s patch rule dropped whole"),
         "bookend_strata.tif": (county(strata, OUTSIDE), OUTSIDE,
                                "LANDFIRE 2016/2024 strata S1-S5 over holes; 0 not a hole"),
         "nwos2022_published.tif": (county(nwos, NWOS_NODATA), NWOS_NODATA,
@@ -440,13 +490,14 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
         out_dir / GATE_REJECTIONS_CSV, index=False)
 
     summary = county_summary(fips, r, strata, land, crop, outside, rule, min_acres, scope, reach,
-                             patches, evt_gate=evt_gate)
+                             patches, evt_gate=evt_gate, window=window)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     return summary
 
 
 def county_summary(fips, r: BlockResult, strata, land, crop, outside, rule, min_acres,
-                   scope, reach, patches: pd.DataFrame, *, evt_gate: EvtGatePolicy) -> dict:
+                   scope, reach, patches: pd.DataFrame, *, evt_gate: EvtGatePolicy,
+                   window: DisturbanceWindow = DEFAULT_WINDOW) -> dict:
     inside = ~outside
 
     def c(a):  # crop to the county
@@ -461,12 +512,14 @@ def county_summary(fips, r: BlockResult, strata, land, crop, outside, rule, min_
                                  for m, mk in proposals.masks.items()})
     credited = priority_attribution(accepted_only, ConsensusRule.UNION)
     combined = c(r.masks.combine(rule))
+    patch_rejected = c(r.patch_rejected)
     oprov = r.ownership_provenance
     improved_forest = c(r.improved > 0)
     return {
         "county_fips": fips,
         "county": AOI_COUNTIES.get(fips, fips),
         "rule": str(rule),
+        "disturbance_window": str(window),
         "min_acres": min_acres,
         "county_acres": _acres(inside),
         "land_acres": _acres(c(land)),
@@ -485,7 +538,8 @@ def county_summary(fips, r: BlockResult, strata, land, crop, outside, rule, min_
                                      for m, code in PROVENANCE_BY_MODE.items()},
         "added_back_credit_acres": {str(m): None if v is None else round(v * ACRES_PER_PIXEL, 1)
                                     for m, v in credited.items()},
-        "dropped_by_mmu_or_no_donor_acres": round(_acres(combined) - _acres(added), 1),
+        "dropped_by_mmu_or_no_donor_acres": round(
+            _acres(combined) - _acres(added) - _acres(patch_rejected), 1),
         "improved_forest_acres": _acres(improved_forest),
         "patches": int(len(patches)),
         "unique_donors": int(patches["donor_tm_id"].dropna().nunique()),
@@ -501,6 +555,7 @@ def county_summary(fips, r: BlockResult, strata, land, crop, outside, rule, min_
             "policy": str(evt_gate),
             "raw_proposal_acres": _acres(c(r.method_bits_raw > 0)),
             "rejected_acres": _acres(c(r.gate_rejected)),
+            "patch_rejected_acres": _acres(patch_rejected),
         },
     }
 
@@ -629,9 +684,10 @@ def sum_county_summaries(summaries: list[dict]) -> dict:
         for m in first["added_back_acres_by_mode"]}
     total["methods"] = {m: first["methods"][m]["status"] for m in first["methods"]}
     total["rule"] = first["rule"]
+    total["disturbance_window"] = first["disturbance_window"]
     total["evt_gate"] = {"policy": first["evt_gate"]["policy"], **{
         k: round(sum(s["evt_gate"][k] for s in summaries), 1)
-        for k in ("raw_proposal_acres", "rejected_acres")}}
+        for k in ("raw_proposal_acres", "rejected_acres", "patch_rejected_acres")}}
     return total
 
 
@@ -664,6 +720,7 @@ def stitch(fips_list: list[str], out_root: Path = OUT_ROOT, inputs: Inputs = Inp
 def run_manifest(total: dict, inputs: Inputs) -> dict:
     """What produced the AOI outputs: the decision settings and the input paths."""
     return {"counties": total["counties"], "rule": total["rule"],
+            "disturbance_window": total["disturbance_window"],
             "evt_gate": total["evt_gate"]["policy"], "methods": total["methods"],
             "inputs": {k: None if v is None else str(v) for k, v in vars(inputs).items()}}
 
@@ -674,8 +731,11 @@ def main() -> None:
     parser.add_argument("--counties", nargs="+", default=list(AOI_COUNTIES),
                         help="county FIPS codes, run one at a time (default: the 5-county AOI)")
     parser.add_argument("--out-root", type=Path, default=OUT_ROOT)
-    parser.add_argument("--rule", type=ConsensusRule, default=ConsensusRule.UNION,
+    parser.add_argument("--rule", type=ConsensusRule, default=DEFAULT_RULE,
                         choices=list(ConsensusRule))
+    parser.add_argument("--window", type=DisturbanceWindow, default=DEFAULT_WINDOW,
+                        choices=list(DisturbanceWindow),
+                        help="cut years Obata and Hansen may propose from (default: 2012-2022)")
     parser.add_argument("--min-acres", type=float, default=5.0)
     parser.add_argument("--ownership-scope", type=OwnershipRepairScope,
                         default=OwnershipRepairScope.ALL_FOREST, choices=list(OwnershipRepairScope))
@@ -684,8 +744,8 @@ def main() -> None:
     parser.add_argument("--hansen-tif", type=Path, default=None,
                         help="Hansen GFC lossyear/treecover2000 on the TreeMap grid (enables Hansen)")
     parser.add_argument("--evt-gate", type=EvtGatePolicy,
-                        default=EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_V3, choices=list(EvtGatePolicy),
-                        help="EVT 2022 classes an add-back proposal may land on (default: v3)")
+                        default=DEFAULT_EVT_GATE, choices=list(EvtGatePolicy),
+                        help="EVT 2022 classes an add-back proposal may land on (default: v4)")
     parser.add_argument("--stage", type=Stage, default=Stage.ALL, choices=list(Stage))
     args = parser.parse_args()
 
@@ -694,7 +754,7 @@ def main() -> None:
         for fips in args.counties:
             s = improve_county(fips, inputs, args.out_root, rule=args.rule,
                                min_acres=args.min_acres, scope=args.ownership_scope,
-                               evt_gate=args.evt_gate)
+                               evt_gate=args.evt_gate, window=args.window)
             young = s["added_back_acres_by_mode"][str(EstablishmentMode.SCALED_YOUNG)]
             print(f"{fips} {s['county']:<9} holes {s['hole_acres']:>10,.0f} ac   "
                   f"added back {s['added_back_acres']:>9,.0f} ac ({young:,.0f} scaled young)   "

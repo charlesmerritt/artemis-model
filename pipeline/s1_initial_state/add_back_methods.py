@@ -13,7 +13,8 @@ others do not share (``docs/improved-rasters-fl/presentation.html#methods``):
 
 A method that has not run is *pending* (``None``), which is not the same as a method
 that ran and found nothing: the "at least two agree" rule is meaningless until two
-methods have run, so it refuses rather than silently adding nothing back.
+methods have run, and the adopted rule until all three have, so each refuses rather than
+silently adding nothing back.
 """
 
 from __future__ import annotations
@@ -42,6 +43,11 @@ METHOD_BIT = {method: 1 << i for i, method in enumerate(METHOD_PRIORITY)}
 class ConsensusRule(StrEnum):
     UNION = "union"                # any run method is enough (the rule while only bookends has run)
     AT_LEAST_TWO = "at_least_two"  # the proposed synthesis: two independent methods must agree
+    # The adopted rule: bookends alone is enough; the two Landsat detectors only together.
+    BOOKENDS_OR_OBATA_AND_HANSEN = "bookends_or_obata_and_hansen"
+
+
+DEFAULT_RULE = ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN
 
 
 class MethodMasks:
@@ -75,6 +81,11 @@ class MethodMasks:
         votes = self.votes()
         if rule is ConsensusRule.UNION:
             return votes >= 1
+        if rule is ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN:
+            if self.pending:
+                raise ValueError(f"{rule} needs all three methods; {list(self.pending)} are pending")
+            return self.masks[AddBackMethod.BOOKENDS] | (
+                self.masks[AddBackMethod.OBATA_DISTURBANCE] & self.masks[AddBackMethod.HANSEN_LOSS])
         if len(self.run) < 2:
             raise ValueError(
                 f"{rule} needs at least two methods to have run; only {list(self.run)} have")
