@@ -40,7 +40,12 @@ from PIL import Image  # noqa: E402
 from rasterio import features  # noqa: E402
 from scipy import ndimage  # noqa: E402
 
-from pipeline.s1_initial_state.add_back_methods import METHOD_PRIORITY, AddBackMethod  # noqa: E402
+from pipeline.s1_initial_state.add_back_methods import (  # noqa: E402
+    METHOD_PRIORITY,
+    AddBackMethod,
+    ConsensusRule,
+    MethodMasks,
+)
 from pipeline.s1_initial_state.county_improvement import (  # noqa: E402
     AOI_COUNTIES,
     AOI_NAME,
@@ -51,6 +56,7 @@ from pipeline.s1_initial_state.county_improvement import (  # noqa: E402
 )
 from pipeline.s1_initial_state.add_back_methods import METHOD_BIT  # noqa: E402
 from pipeline.s1_initial_state.finalize_add_back import ACRES_PER_PIXEL  # noqa: E402
+from pipeline.s1_initial_state.ownership_repair import OwnershipProvenance as OP  # noqa: E402
 from pipeline.s1_initial_state.statewide_repair import FLGrid  # noqa: E402
 from pipeline.s1_initial_state.young_stand_profiles import (  # noqa: E402
     ForestTypeGroup as FTG,
@@ -76,6 +82,8 @@ STATES = Path("/mnt/d/tl_2022_us_state/tl_2022_us_state.shp")
 # Colours. Maps: provenance on a paper surface (validated: green/violet pass all checks).
 PAPER, INK, INK_SOFT, LINE = "#f6f5ef", "#1b221c", "#4b564c", "#d0d0c3"
 PUBLISHED, ADDED, UNMAPPED, WATER, OUTSIDE_C = "#008300", "#4a3aa7", "#e6e0cf", "#c6d3de", PAPER
+IMPROVED_DOT = "#d62728"     # fig02: published plus the accepted add-back
+FILLED_OWNER = "#c41cff"     # fig12: every ownership hole the repair filled (imputed or unresolved)
 # Charts: methods take categorical slots 1-3 in priority order (validated; aqua needs labels).
 METHOD_COLOR = {AddBackMethod.BOOKENDS: "#2a78d6", AddBackMethod.OBATA_DISTURBANCE: "#eb6834",
                 AddBackMethod.HANSEN_LOSS: "#1baf7a"}
@@ -175,14 +183,15 @@ def treemap_florida() -> dict:
 
 
 def fig_fia_gap(fia: dict, tm_fl: dict, counties: list[dict], aoi: dict) -> None:
-    """TreeMap as published, as a share of the FIA estimate, with FIA's 95% interval."""
-    rows = [("Florida", tm_fl["treemap_mapped_acres"], fia["florida"]),
-            ("5-county AOI", aoi["published_forest_acres"], fia["aoi_5county"])]
-    rows += [(s["county"], s["published_forest_acres"], fia["counties"][s["county_fips"]])
-             for s in counties]
+    """TreeMap as published, and after the add-back where it has run, as a share of the FIA
+    estimate, with FIA's 95% interval. Florida has no add-back run, so it has no red dot."""
+    rows = [("Florida", tm_fl["treemap_mapped_acres"], fia["florida"], None),
+            ("5-county AOI", aoi["published_forest_acres"], fia["aoi_5county"], aoi["improved_forest_acres"])]
+    rows += [(s["county"], s["published_forest_acres"], fia["counties"][s["county_fips"]],
+              s["improved_forest_acres"]) for s in counties]
     table = []
     fig, ax = plt.subplots(figsize=(10.5, 4.6))
-    for i, (name, tm, f) in enumerate(rows):
+    for i, (name, tm, f, improved) in enumerate(rows):
         y = len(rows) - 1 - i - (0.5 if i >= 2 else 0) - (0.3 if i >= 1 else 0)
         half = 1.96 * f["se_pct"]
         ax.plot([100 - half, 100 + half], [y, y], color=LINE, lw=7, solid_capstyle="round", zorder=1)
@@ -194,12 +203,17 @@ def fig_fia_gap(fia: dict, tm_fl: dict, counties: list[dict], aoi: dict) -> None
         over = share > 100
         ax.text(share + (1.2 if over else -1.2), y + 0.22, f"{share:.0f}%", ha="left" if over else "right",
                 va="center", fontsize=10, color=INK)
+        improved_share = None if improved is None else 100 * improved / f["acres"]
+        if improved_share is not None:
+            ax.scatter([improved_share], [y], s=70, color=IMPROVED_DOT, zorder=5, edgecolor=PAPER, linewidth=1.5)
         size = f"{abs(gap) / 1e6:.2f}M" if abs(gap) >= 1e6 else f"{abs(gap) / 1e3:,.0f}k"
         ax.text(101 + half, y, f"{size} ac {'over' if gap < 0 else 'short'}",
                 ha="left", va="center", fontsize=9.5, color=INK_SOFT)
         table.append({"geography": name, "fia_forest_acres": f["acres"], "fia_se_pct": f["se_pct"],
                       "fia_plots": f["plots"], "treemap_published_acres": tm,
-                      "treemap_share_of_fia_pct": round(share, 1), "shortfall_acres": gap})
+                      "treemap_share_of_fia_pct": round(share, 1), "shortfall_acres": gap,
+                      "improved_acres": improved,
+                      "improved_share_of_fia_pct": None if improved_share is None else round(improved_share, 1)})
     ax.set_yticks([len(rows) - 1 - i - (0.5 if i >= 2 else 0) - (0.3 if i >= 1 else 0)
                    for i in range(len(rows))], [r[0] for r in rows])
     ax.set_xlim(55, 142)
@@ -208,10 +222,18 @@ def fig_fia_gap(fia: dict, tm_fl: dict, counties: list[dict], aoi: dict) -> None
     ax.spines[["top", "right", "left"]].set_visible(False)
     ax.tick_params(axis="y", length=0)
     ax.legend(handles=[Patch(color=PUBLISHED, label="TreeMap 2022 as published"),
+                       Patch(color=IMPROVED_DOT, label="after the add-back"),
                        Patch(color=LINE, label="FIA 95% confidence interval")],
-              loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=2, frameon=False, fontsize=9.5)
+              loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=3, frameon=False, fontsize=9.5)
     save_png(fig, "fig02_fia_gap.png", colors=48)
     pd.DataFrame(table).to_csv(DATA / "fia_gap.csv", index=False)
+
+
+def credited_methods(aoi: dict) -> list[AddBackMethod]:
+    """Methods to draw: pending ones, and run ones credited any acres. Under the adopted rule
+    Hansen never is: a pixel it shares with Obata is credited to Obata."""
+    return [m for m in METHOD_PRIORITY
+            if aoi["methods"][str(m)] == "pending" or aoi["added_back_credit_acres"][str(m)]]
 
 
 def fig_area_vs_fia(fia: dict, counties: list[dict], aoi: dict) -> None:
@@ -229,7 +251,7 @@ def fig_area_vs_fia(fia: dict, counties: list[dict], aoi: dict) -> None:
         ax.barh(y, left, color=BASE_GREY, height=0.5, zorder=2)
         rec = {"geography": name, "fia_acres": f["acres"], "fia_se_pct": f["se_pct"],
                "published_acres": s["published_forest_acres"]}
-        for m in METHOD_PRIORITY:
+        for m in credited_methods(aoi):
             acres = s["added_back_credit_acres"][str(m)]
             rec[f"{m}_acres"] = acres
             if acres:
@@ -252,11 +274,14 @@ def fig_area_vs_fia(fia: dict, counties: list[dict], aoi: dict) -> None:
     ax.spines[["top", "right", "left"]].set_visible(False)
     ax.tick_params(axis="y", length=0)
     handles = [Patch(color=BASE_GREY, label="TreeMap 2022 as published")]
-    for m in METHOD_PRIORITY:
+    pair = ConsensusRule(aoi["rule"]) is ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN
+    for m in credited_methods(aoi):
         pending = aoi["methods"][str(m)] == "pending"
+        label = ("Obata and Hansen agree" if pair and m is AddBackMethod.OBATA_DISTURBANCE
+                 else METHOD_LABEL[m])
         handles.append(Patch(facecolor=METHOD_COLOR[m] if not pending else PAPER,
                              edgecolor=METHOD_COLOR[m], hatch="////" if pending else None,
-                             label=f"+ {METHOD_LABEL[m]}" + (" (pending)" if pending else "")))
+                             label=f"+ {label}" + (" (pending)" if pending else "")))
     ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=4,
               frameon=False, fontsize=9.5)
     save_png(fig, "fig07_area_vs_fia.png", colors=48)
@@ -332,41 +357,57 @@ def fig_aoi_maps(aoi: dict) -> None:
              "fig09_treemap_before.png", "TreeMap 2022 as published: five-county AOI")
     draw_map(priority_reduce(prov, 2, order), t, pal,
              [(f"TreeMap forest ({pub / 1e6:.3f}M ac)", PUBLISHED),
-              (f"Added back, donor-filled (+{add / 1e3:,.1f}k ac; "
-               f"{aoi['added_back_acres_by_mode']['scaled_young'] / 1e3:,.1f}k at age "
-               f"{aoi['establishment']['target_age']})", ADDED),
+              (f"Added back (+{add:,.0f} ac)", ADDED),
               ("Land still unmapped", UNMAPPED), ("Water", WATER)],
              "fig10_treemap_after.png", "TreeMap 2022 improved: five-county AOI")
 
+    filled_cls = 250  # a class code no Harris class uses
+    oprov, _, _ = read("nwos2022_provenance.tif")
+    filled = np.isin(oprov, (OP.IMPUTED, OP.UNRESOLVED))
     for tag, fname, title in (("published", "fig11_nwos_before.png", "NWOS 2022 ownership as published"),
                               ("improved", "fig12_nwos_after.png", "NWOS 2022 ownership improved")):
         own, t, nd = read(f"nwos2022_{tag}.tif")
-        small = own[::2, ::2]
         pal = {i: c for i, c in enumerate(OWNERS)} | {int(nd): OUTSIDE_C}
         present = [i for i in range(9) if (own == i).any()]
-        draw_map(small, t, pal, [(OWNER_LABELS[i], OWNERS[i]) for i in present], fname,
-                 f"{title}: five-county AOI")
+        legend = [(OWNER_LABELS[i], OWNERS[i]) for i in present]
+        if tag == "improved":
+            own = np.where(filled, np.uint8(filled_cls), own)
+            pal[filled_cls] = FILLED_OWNER
+            legend.append((f"Ownership hole filled ({filled.sum() * ACRES_PER_PIXEL:,.0f} ac)", FILLED_OWNER))
+            order = [filled_cls, *range(9), int(nd)]
+            small = priority_reduce(own, 2, order)   # keep thin filled strips visible
+        else:
+            small = own[::2, ::2]
+        draw_map(small, t, pal, legend, fname, f"{title}: five-county AOI")
 
 
 # ── tables the deck quotes ──────────────────────────────────────────────────────────────
 
 
-def agreement_cells() -> pd.DataFrame:
-    """Added-back acres by which methods proposed them (the any-two rule's input).
+def rule_decisions(rule: ConsensusRule) -> dict[int, bool]:
+    """Whether ``rule`` adds a pixel, for each combination of method bits 1-7."""
+    combos = np.arange(1, 8)
+    masks = MethodMasks({m: (combos & METHOD_BIT[m]) > 0 for m in METHOD_PRIORITY})
+    return dict(zip(combos.tolist(), masks.combine(rule).tolist()))
 
-    From a union run, the any-two rows are the accepted pixels two methods propose. They
-    are not an any-two run, whose 5 ac minimum would apply to the any-two mask itself (#86).
-    """
+
+def agreement_cells(rule: ConsensusRule) -> pd.DataFrame:
+    """Hole acres by which methods propose them after the EVT gate, the run's rule decision on
+    that combination, and the acres added back once the 5 ac minimum and patch rule apply."""
     prov, _, _ = read("treemap2022_provenance.tif")
     bits, _, _ = read("add_back_method_bits.tif")
     added = TP.added_back(prov)
+    decisions = rule_decisions(rule)
     rows = []
     for combo in range(1, 8):
         found = [m for m in METHOD_PRIORITY if combo & METHOD_BIT[m]]
         px = int((added & (bits == combo)).sum())
+        proposed = int((bits == combo).sum())
         rows.append({"found_by": " + ".join(str(m) for m in found), "methods": len(found),
+                     "proposed_acres": round(proposed * ACRES_PER_PIXEL),
+                     "decision": "add" if decisions[combo] else "reject",
                      "pixels": px, "acres": round(px * ACRES_PER_PIXEL)})
-    table = pd.DataFrame(rows).sort_values(["methods", "acres"], ascending=[False, False])
+    table = pd.DataFrame(rows).sort_values(["methods", "proposed_acres"], ascending=[False, False])
     table.to_csv(DATA / "agreement_cells.csv", index=False)
     return table
 
@@ -379,11 +420,13 @@ def ownership_table() -> dict:
     after, _, _ = read("nwos2022_improved.tif")
     forest = improved != tm_nd
     added = TP.added_back(prov)
-    rows = [{"owner": OWNER_LABELS[i],
-             "before_acres": round(int((forest & (before == i)).sum()) * ACRES_PER_PIXEL),
-             "after_acres": round(int((forest & (after == i)).sum()) * ACRES_PER_PIXEL)} for i in range(9)]
-    pd.DataFrame(rows).assign(change_acres=lambda d: d.after_acres - d.before_acres).to_csv(
-        DATA / "ownership.csv", index=False)
+    rows = []
+    for i in range(9):
+        px_before, px_after = int((forest & (before == i)).sum()), int((forest & (after == i)).sum())
+        rows.append({"owner": OWNER_LABELS[i], "before_acres": round(px_before * ACRES_PER_PIXEL),
+                     "after_acres": round(px_after * ACRES_PER_PIXEL),
+                     "change_acres": round((px_after - px_before) * ACRES_PER_PIXEL)})
+    pd.DataFrame(rows).to_csv(DATA / "ownership.csv", index=False)
     out = {"improved_forest_acres": round(int(forest.sum()) * ACRES_PER_PIXEL),
            "non_forest_on_added_back_acres": round(int((added & (before == 1)).sum()) * ACRES_PER_PIXEL),
            "non_forest_on_published_acres": round(int((forest & ~added & (before == 1)).sum()) * ACRES_PER_PIXEL),
@@ -519,27 +562,24 @@ def fig_holes(sites: pd.DataFrame) -> None:
     own, _, _ = read("nwos2022_published.tif")
     half = 1500.0
     tm_before = np.where(prov == TP.PUBLISHED, 1, 0)
-    fig, axes = plt.subplots(len(sites), 3, figsize=(12, 4.1 * len(sites)))
+    fig, axes = plt.subplots(len(sites), 2, figsize=(8.2, 4.1 * len(sites)))
     for row, (_, s) in zip(np.atleast_2d(axes), sites.iterrows()):
         rgb, date = naip_chip(s.x, s.y, half, 3.0)
         tm = window_of(tm_before, t, s.x, s.y, half)
         ow = window_of(own, t, s.x, s.y, half)
         hole = TP.added_back(window_of(prov, t, s.x, s.y, half))
-        row[0].imshow(rgb, extent=(-half, half, -half, half))
-        row[0].set_xticks([]), row[0].set_yticks([])
-        outline(row[0], hole, half, "#ffffff")
-        overlay(row[1], rgb, tm, {1: PUBLISHED}, 0.62, half)
-        overlay(row[2], rgb, ow, {i: c for i, c in enumerate(OWNERS)}, 0.62, half, transparent=(1,))
-        for ax in row[1:]:
+        overlay(row[0], rgb, tm, {1: PUBLISHED}, 0.62, half)
+        overlay(row[1], rgb, ow, {i: c for i, c in enumerate(OWNERS)}, 0.62, half, transparent=(1,))
+        for ax in row:
             outline(ax, hole, half, "#ffffff")
-        row[0].set_title(f"NAIP {date}", loc="left", fontsize=10.5, color=INK)
-        row[1].set_title("TreeMap 2022: no plot in the hole", loc="left", fontsize=10.5, color=INK)
-        row[2].set_title("NWOS 2022: Non-forest (clear) in the same hole", loc="left", fontsize=10.5,
+        row[0].set_title(f"TreeMap 2022: no plot in the hole\nover NAIP {date}", loc="left", fontsize=10.5,
+                         color=INK)
+        row[1].set_title("NWOS 2022: Non-forest (clear)\nin the same hole", loc="left", fontsize=10.5,
                          color=INK)
     fig.legend(handles=[Patch(color=PUBLISHED, label="TreeMap forest"),
                         Patch(facecolor="none", edgecolor="#777", label="white line: land the repair adds back")]
                + [Patch(color=OWNERS[i], label=f"NWOS {OWNER_LABELS[i]}") for i in (0, 3, 4, 6)],
-               loc="lower center", ncol=6, frameon=False, fontsize=9.5, bbox_to_anchor=(0.5, -0.01))
+               loc="lower center", ncol=3, frameon=False, fontsize=9.5, bbox_to_anchor=(0.5, -0.04))
     fig.subplots_adjust(wspace=0.03, hspace=0.12, bottom=0.05)
     save_jpg(fig, "fig01_holes_treemap_nwos.jpg")
 
@@ -563,8 +603,19 @@ def fig_bookend_chips(sites: pd.DataFrame) -> None:
 
 
 def fig_method_chips(sites: pd.DataFrame, method: AddBackMethod, name: str) -> None:
-    """Slides 5 and 6: added-back land credited to Obata or Hansen, next to NAIP."""
+    """Slide 5: added-back land credited to Obata (with Hansen, under the adopted rule), next to NAIP."""
     fig_chips(sites, method, lambda s: STRATUM_TEXT.get(s.stratum, "S5 · no bookend evidence"), name)
+
+
+def chip_legend(method: AddBackMethod) -> list[Patch]:
+    """Dark violet is the slide's method, light violet the rest. Under the adopted rule a pixel
+    bookends do not credit is one Obata and Hansen both propose: spectral evidence."""
+    bookends = (Patch(color=ADDED, label="mapped with raster bookends (white line)"),
+                Patch(color=ADDED_OTHER, label="mapped with spectral evidence (yellow line)"))
+    if method is AddBackMethod.BOOKENDS:
+        return list(bookends)
+    return [Patch(color=ADDED, label="mapped with spectral evidence (white line)"),
+            Patch(color=ADDED_OTHER, label="mapped with raster bookends (yellow line)")]
 
 
 def fig_chips(sites: pd.DataFrame, method: AddBackMethod, title, name: str) -> None:
@@ -594,13 +645,85 @@ def fig_chips(sites: pd.DataFrame, method: AddBackMethod, title, name: str) -> N
         axes[0, i].set_title(f"{title(s)}\n{s.px * ACRES_PER_PIXEL:,.0f} ac patch",
                              loc="left", fontsize=9.5, color=INK)
         axes[1, i].set_title(f"NAIP {date}", loc="left", fontsize=9.5, color=INK_SOFT)
-    fig.legend(handles=[Patch(color=PUBLISHED, label="TreeMap forest"),
-                        Patch(color=ADDED, label=f"added back, credited to {METHOD_LABEL[method]} (white line)"),
-                        Patch(color=ADDED_OTHER, label="added back, another method (yellow line)"),
-                        Patch(color=UNMAPPED, label="still unmapped")],
-               loc="lower center", ncol=2, frameon=False, fontsize=9.5, bbox_to_anchor=(0.5, -0.06))
+    fig.legend(handles=[Patch(color=PUBLISHED, label="TreeMap forest")] + chip_legend(method),
+               loc="lower center", ncol=3, frameon=False, fontsize=9.5, bbox_to_anchor=(0.5, -0.04))
     fig.subplots_adjust(wspace=0.04, hspace=0.16, bottom=0.07)
     save_jpg(fig, name)
+
+
+REJECTED = "#e08a1e"   # chips: a lone detector's proposal the rule rejects
+LONE_DETECTORS = {"obata_alone": METHOD_BIT[AddBackMethod.OBATA_DISTURBANCE],
+                  "hansen_alone": METHOD_BIT[AddBackMethod.HANSEN_LOSS]}
+
+
+def rejected_patches(prov: np.ndarray, bits: np.ndarray, t, min_px: int = 150) -> pd.DataFrame:
+    """Patches of hole pixels exactly one Landsat detector proposes (after the EVT gate), which the
+    adopted rule rejects, with centroid, size and interior depth."""
+    rows = []
+    for kind, bit in LONE_DETECTORS.items():
+        lone = (bits == bit) & (prov == TP.UNMAPPED_LAND)
+        labels, _ = ndimage.label(lone, structure=np.ones((3, 3)))
+        sizes = np.bincount(labels.ravel())
+        depth = ndimage.distance_transform_edt(labels > 0)
+        for pid, sl in enumerate(ndimage.find_objects(labels), start=1):
+            if sl is None or sizes[pid] < min_px:
+                continue
+            m = labels[sl] == pid
+            rr, cc = np.nonzero(m)
+            rows.append({"kind": kind, "px": int(sizes[pid]), "depth": float(depth[sl][m].max()),
+                         "x": t.c + (sl[1].start + cc.mean() + 0.5) * 30,
+                         "y": t.f - (sl[0].start + rr.mean() + 0.5) * 30})
+    return pd.DataFrame(rows, columns=["kind", "px", "depth", "x", "y"])
+
+
+def pick_rejected_sites(p: pd.DataFrame, per: int, seed: int = 20261005,
+                        min_sep_m: float = 8000.0) -> pd.DataFrame:
+    """Per lone detector, a reproducible draw of interior rejected patches, spread apart."""
+    out: list[pd.Series] = []
+    for kind in LONE_DETECTORS:
+        pool = p[p.kind == kind].nlargest(24, "depth").sample(frac=1, random_state=seed)
+        taken = 0
+        for _, row in pool.iterrows():
+            if taken == per:
+                break
+            if all(np.hypot(row.x - o.x, row.y - o.y) >= min_sep_m for o in out):
+                out.append(row)
+                taken += 1
+    return pd.DataFrame(out)
+
+
+def fig_rejected_chips(sites: pd.DataFrame) -> None:
+    """Slide 6: what the rule rejects, a lone Obata or Hansen proposal, next to NAIP."""
+    prov, t, _ = read("treemap2022_provenance.tif")
+    bits, _, _ = read("add_back_method_bits.tif")
+    rejected_cls = np.uint8(251)  # a class code no provenance uses
+    half = 900.0
+    n = len(sites)
+    fig, axes = plt.subplots(2, n, figsize=(3.2 * n, 6.6))
+    pal = {TP.PUBLISHED: PUBLISHED, TP.ADDED_BACK: ADDED, rejected_cls: REJECTED,
+           TP.UNMAPPED_LAND: UNMAPPED, TP.WATER: WATER}
+    for i, (_, s) in enumerate(sites.iterrows()):
+        rgb, date = naip_chip(s.x, s.y, half, 2.0)
+        cls = window_of(prov, t, s.x, s.y, half)
+        lone = (window_of(bits, t, s.x, s.y, half) == LONE_DETECTORS[s.kind]) & (cls == TP.UNMAPPED_LAND)
+        added = TP.added_back(cls)
+        cls = np.where(lone, rejected_cls, np.where(added, np.uint8(TP.ADDED_BACK), cls))
+        overlay(axes[0, i], np.full_like(rgb, 255), cls, pal, 1.0, half)
+        axes[1, i].imshow(rgb, extent=(-half, half, -half, half))
+        axes[1, i].set_xticks([]), axes[1, i].set_yticks([])
+        if added.any():
+            outline(axes[1, i], added, half, "#ffffff")
+        outline(axes[1, i], lone, half, OTHER_LINE)
+        who = "Obata" if s.kind == "obata_alone" else "Hansen"
+        axes[0, i].set_title(f"{who} alone · rejected\n{s.px * ACRES_PER_PIXEL:,.0f} ac patch",
+                             loc="left", fontsize=9.5, color=INK)
+        axes[1, i].set_title(f"NAIP {date}", loc="left", fontsize=9.5, color=INK_SOFT)
+    fig.legend(handles=[Patch(color=PUBLISHED, label="TreeMap forest"),
+                        Patch(color=REJECTED, label="one detector alone: rejected (yellow line)"),
+                        Patch(color=ADDED, label="added back (white line)")],
+               loc="lower center", ncol=3, frameon=False, fontsize=9.5, bbox_to_anchor=(0.5, -0.04))
+    fig.subplots_adjust(wspace=0.04, hspace=0.16, bottom=0.07)
+    save_jpg(fig, "fig06_rejected_chips.jpg")
 
 
 FOREST_GROUPS = [("Longleaf / slash pine", FTG.LONGLEAF_SLASH), ("Loblolly / shortleaf pine", FTG.LOBLOLLY_SHORTLEAF),
@@ -675,7 +798,7 @@ def main() -> None:
     aoi, counties = summaries()
     pd.json_normalize(counties).to_csv(DATA / "county_summaries.csv", index=False)
     (DATA / "aoi_summary.json").write_text(json.dumps(aoi, indent=2))
-    agreement_cells()
+    agreement_cells(ConsensusRule(aoi["rule"]))
     ownership_table()
     copy_run_tables()
     if "fia" in args.only:
@@ -692,15 +815,17 @@ def main() -> None:
         patches = added_patches(prov, strata, nwos, t, bits)
         chips = pick_sites(patches[patches.method == str(AddBackMethod.BOOKENDS)], (1, 2, 3, 4), 1)
         obata = pick_method_sites(patches, AddBackMethod.OBATA_DISTURBANCE, 4)
-        hansen = pick_method_sites(patches, AddBackMethod.HANSEN_LOSS, 4)
+        # Under the adopted rule Hansen is never credited (Obata+Hansen goes to Obata);
+        # slide 6 shows what the rule rejects instead: one detector alone.
+        rejected = pick_rejected_sites(rejected_patches(prov, bits, t), 2)
         # Slide 1 shows the defect both rasters share: holes NWOS also calls non-forest.
         holes = pick_sites(patches[patches.nwos_non_forest >= 0.8], (1,), 2, seed=7)
         pd.concat([chips.assign(use="bookend_chip"), obata.assign(use="obata_chip"),
-                   hansen.assign(use="hansen_chip"), holes.assign(use="hole_example")]).to_csv(
+                   rejected.assign(use="rejected_chip"), holes.assign(use="hole_example")]).to_csv(
             DATA / "chip_sites.csv", index=False)
         fig_bookend_chips(chips)
         fig_method_chips(obata, AddBackMethod.OBATA_DISTURBANCE, "fig05_obata_chips.jpg")
-        fig_method_chips(hansen, AddBackMethod.HANSEN_LOSS, "fig06_hansen_chips.jpg")
+        fig_rejected_chips(rejected)
         fig_holes(holes)
         shown = set(chips.pid) | set(holes.pid)
         zoom = pick_sites(patches[~patches.pid.isin(shown) & (patches.nwos_non_forest >= 0.8)], (1,), 1, seed=11)

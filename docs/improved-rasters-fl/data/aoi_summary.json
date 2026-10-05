@@ -3,11 +3,11 @@
   "land_acres": 1805020.7,
   "published_forest_acres": 1094685.8,
   "hole_acres": 710335.1,
-  "rule_accepted_before_mmu_acres": 157299.3,
-  "added_back_acres": 121883.0,
-  "dropped_by_mmu_or_no_donor_acres": 35416.3,
-  "improved_forest_acres": 1216568.6,
-  "patches": 4116,
+  "rule_accepted_before_mmu_acres": 102453.0,
+  "added_back_acres": 80203.5,
+  "dropped_by_mmu_or_no_donor_acres": 21160.0,
+  "improved_forest_acres": 1174889.3,
+  "patches": 2904,
   "counties": [
     "12003 Baker",
     "12023 Columbia",
@@ -16,24 +16,26 @@
     "12125 Union"
   ],
   "added_back_credit_acres": {
-    "bookends": 71401.7,
-    "obata_disturbance": 36038.6,
-    "hansen_loss": 14442.6
+    "bookends": 68169.2,
+    "obata_disturbance": 12034.5,
+    "hansen_loss": 0.0
   },
   "added_back_acres_by_mode": {
-    "scaled_young": 120429.9,
-    "donor_as_is": 1453.2
+    "scaled_young": 78843.0,
+    "donor_as_is": 1360.5
   },
   "methods": {
     "bookends": "run",
     "obata_disturbance": "run",
     "hansen_loss": "run"
   },
-  "rule": "union",
+  "rule": "bookends_or_obata_and_hansen",
+  "disturbance_window": "2012_2022",
   "evt_gate": {
-    "policy": "evt2022_agriculture_developed_pasture_v3",
-    "raw_proposal_acres": 261143.6,
-    "rejected_acres": 103844.3
+    "policy": "evt2022_agriculture_developed_pasture_quarry_v4",
+    "raw_proposal_acres": 190965.0,
+    "rejected_acres": 54716.2,
+    "patch_rejected_acres": 1089.5
   },
   "stitch_overlap_pixels": {
     "add_back_method_bits.tif": 0,
@@ -41,6 +43,7 @@
     "bookend_strata.tif": 0,
     "evt2022_add_back_eligible.tif": 0,
     "evt2022_gate_rejected.tif": 0,
+    "evt2022_patch_rejected.tif": 0,
     "nwos2022_improved.tif": 0,
     "nwos2022_provenance.tif": 0,
     "nwos2022_published.tif": 0,
@@ -58,57 +61,57 @@
       "S4": "scaled_young",
       "S5": "scaled_young"
     },
-    "donors": 221,
+    "donors": 198,
     "tree_list_rows": {
-      "donor_as_is": 1875,
-      "scaled_young": 773
+      "donor_as_is": 1757,
+      "scaled_young": 700
     },
     "live_effect": {
       "by_mode": {
         "donor_as_is": {
-          "acres": 1453.2,
+          "acres": 1360.6,
           "mature_donor": {
-            "live_tpa": 499.3,
-            "live_ba_ft2_per_ac": 75.0,
-            "live_trees": 725590,
-            "live_ba_ft2": 108995
+            "live_tpa": 511.3,
+            "live_ba_ft2_per_ac": 75.7,
+            "live_trees": 695651,
+            "live_ba_ft2": 102943
           },
           "established": {
-            "live_tpa": 499.3,
-            "live_ba_ft2_per_ac": 75.0,
-            "live_trees": 725590,
-            "live_ba_ft2": 108995
+            "live_tpa": 511.3,
+            "live_ba_ft2_per_ac": 75.7,
+            "live_trees": 695651,
+            "live_ba_ft2": 102943
           }
         },
         "scaled_young": {
-          "acres": 120429.8,
+          "acres": 78843.0,
           "mature_donor": {
-            "live_tpa": 457.9,
-            "live_ba_ft2_per_ac": 79.9,
-            "live_trees": 55140694,
-            "live_ba_ft2": 9616669
+            "live_tpa": 465.8,
+            "live_ba_ft2_per_ac": 80.1,
+            "live_trees": 36725190,
+            "live_ba_ft2": 6316885
           },
           "established": {
-            "live_tpa": 378.2,
+            "live_tpa": 377.0,
             "live_ba_ft2_per_ac": 17.1,
-            "live_trees": 45547721,
-            "live_ba_ft2": 2062188
+            "live_trees": 29722412,
+            "live_ba_ft2": 1347717
           }
         }
       },
       "total": {
-        "acres": 121883.0,
+        "acres": 80203.7,
         "mature_donor": {
-          "live_tpa": 458.4,
-          "live_ba_ft2_per_ac": 79.8,
-          "live_trees": 55866284,
-          "live_ba_ft2": 9725664
+          "live_tpa": 466.6,
+          "live_ba_ft2_per_ac": 80.0,
+          "live_trees": 37420842,
+          "live_ba_ft2": 6419827
         },
         "established": {
-          "live_tpa": 379.7,
-          "live_ba_ft2_per_ac": 17.8,
-          "live_trees": 46273310,
-          "live_ba_ft2": 2171183
+          "live_tpa": 379.3,
+          "live_ba_ft2_per_ac": 18.1,
+          "live_trees": 30418064,
+          "live_ba_ft2": 1450660
         }
       }
     }
