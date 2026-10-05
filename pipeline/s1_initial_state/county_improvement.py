@@ -18,7 +18,10 @@ Per county:
    they are pending.
 4. **Decision.** The EVT 2022 gate (:mod:`evt_gate`, ``--evt-gate``, default
    ``evt2022_agriculture_developed_pasture_quarry_v4``) limits every method's proposals to
-   eligible LANDFIRE 2022 classes. ``ConsensusRule`` (default: bookends, or Obata and
+   eligible LANDFIRE 2022 classes. With ``--landuse-gate`` the land-use prototype gate
+   (:mod:`landuse_prototype_gate`, off by default) also strips pixels whose AlphaEarth
+   embedding has looked non-forest for its fitted run of trailing years; a pixel both
+   reject counts as an EVT rejection. ``ConsensusRule`` (default: bookends, or Obata and
    Hansen together) then combines them, and the 5 ac minimum patch area applies. Last, the
    gate's patch rule drops whole any patch touching a quarry (7295). Obata and Hansen
    propose cuts dated inside the ``DisturbanceWindow`` (default 2012-2022).
@@ -35,7 +38,7 @@ Outputs, one folder per county under ``/mnt/d/improved-rasters/counties/<fips>_<
 ``treemap2022_{published,improved,provenance}.tif``,
 ``nwos2022_{published,improved,provenance}.tif``, ``add_back_method_bits.tif`` (after the
 gate) and ``add_back_method_bits_raw.tif`` (before it), ``evt2022_add_back_eligible.tif``,
-``evt2022_gate_rejected.tif``, ``evt2022_patch_rejected.tif``,
+``evt2022_gate_rejected.tif``, ``evt2022_patch_rejected.tif``, ``landuse_gate_rejected.tif``,
 ``evt2022_gate_rejections.csv``, ``bookend_strata.tif``,
 ``establishment_patches.csv`` and ``summary.json``. ``stitch`` writes the same rasters and
 rejections for the AOI under ``aoi_5county/``, a ``manifest.json`` naming the gate, plus
@@ -178,6 +181,8 @@ class Inputs:
     counties: Path = Path("/mnt/d/county_p010g.shp_nt00934/countyp010g.shp")
     obata: Path | None = None    # geepipe lastDist (disturbance year) on the TreeMap grid
     hansen: Path | None = None   # band 1 lossyear, band 2 treecover2000, on the TreeMap grid
+    # landuse_prototype_gate's landuse_gate.json; its landuse_gate.tif sits beside it.
+    landuse_gate: Path | None = None
 
     @property
     def vat(self) -> Path:
@@ -225,6 +230,25 @@ def read_on_grid(path: Path, grid: Grid, *, fill, indexes: int | list[int] = 1) 
             data = src.read(bands, window=Window(c0, r0, c1 - c0, r1 - r0))
             out[:, r0 - row:r1 - row, c0 - col:c1 - col] = data
     return out[0] if isinstance(indexes, int) else out
+
+
+LANDUSE_UNCOVERED = 255   # read_on_grid fill: past the land-use gate raster's edge
+
+
+def landuse_eligibility(gate_json: Path, grid: Grid) -> tuple[np.ndarray, np.ndarray]:
+    """The land-use prototype gate on ``grid``: (eligible, covered).
+
+    Eligible where the AlphaEarth embedding has looked non-forest for fewer trailing years
+    than the gate's fitted ``years`` (:class:`landuse_prototype_gate.PrototypeGate`).
+    Pixels past the raster's edge are eligible and not covered; the caller decides
+    whether that is allowed.
+    """
+    from pipeline.s1_initial_state.landuse_prototype_gate import PrototypeGate
+
+    gate = PrototypeGate.load(gate_json)
+    trailing = read_on_grid(gate_json.with_suffix(".tif"), grid, fill=LANDUSE_UNCOVERED)
+    covered = trailing != LANDUSE_UNCOVERED
+    return ~covered | ~gate.gated(trailing), covered
 
 
 def obata_rule(last_disturbance_year: np.ndarray,
@@ -425,16 +449,25 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
     masks = _method_masks(inputs, grid, strata, hole, scored, gate, window)
     nwos = read_on_grid(inputs.ownership, grid, fill=NWOS_NODATA)
     eligible = eligibility(evt[2022], legends[2022], evt_gate)
+    inside = features.rasterize([(geom, 1)], out_shape=grid.shape, transform=grid.transform,
+                                fill=0, dtype="uint8").astype(bool)
+    landuse_ok, landuse_years = np.ones(grid.shape, dtype=bool), None
+    if inputs.landuse_gate is not None:
+        from pipeline.s1_initial_state.landuse_prototype_gate import PrototypeGate
+
+        landuse_ok, covered = landuse_eligibility(inputs.landuse_gate, grid)
+        if (inside & ~covered).any():
+            raise ValueError(f"{inputs.landuse_gate.with_suffix('.tif')} does not cover county {fips}")
+        landuse_years = PrototypeGate.load(inputs.landuse_gate).years
 
     r = improve_block(tm_ids, land, masks, strata, nwos, rule=rule, min_acres=min_acres,
-                      stratum_modes=stratum_modes, scope=scope, reach=reach, eligible=eligible,
+                      stratum_modes=stratum_modes, scope=scope, reach=reach,
+                      eligible=eligible & landuse_ok,
                       patch_blocked=patch_blocking(evt[2022], evt_gate))
 
     # Crop the padding away and mask to the county.
     crop = (slice(PAD_PX, -PAD_PX), slice(PAD_PX, -PAD_PX))
     out_transform = grid.transform * Affine.translation(PAD_PX, PAD_PX)
-    inside = features.rasterize([(geom, 1)], out_shape=grid.shape, transform=grid.transform,
-                                fill=0, dtype="uint8").astype(bool)
     outside = ~inside[crop]
 
     def county(values: np.ndarray, nodata):
@@ -446,7 +479,9 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
     out_dir.mkdir(parents=True, exist_ok=True)
     tm_published = np.where(tm_ids > 0, tm_ids, np.uint32(tm_nodata)).astype(np.uint32)
     tm_improved = np.where(r.improved > 0, r.improved, np.uint32(tm_nodata)).astype(np.uint32)
-    rejected = r.gate_rejected
+    # EVT first: a pixel both gates reject counts as an EVT rejection.
+    landuse_rejected = r.gate_rejected & eligible
+    rejected = r.gate_rejected & ~landuse_rejected
     rasters = {
         "treemap2022_published.tif": (county(tm_published, tm_nodata), tm_nodata,
                                       "TreeMap 2022 TM_ID as published"),
@@ -465,6 +500,9 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
                                       f"1 a method proposed the pixel and {evt_gate} rejected it"),
         "evt2022_patch_rejected.tif": (county(r.patch_rejected.astype(np.uint8), OUTSIDE), OUTSIDE,
                                        f"1 in an accepted patch {evt_gate}'s patch rule dropped whole"),
+        "landuse_gate_rejected.tif": (county(landuse_rejected.astype(np.uint8), OUTSIDE), OUTSIDE,
+                                      "1 the EVT gate allowed the proposal and the land-use "
+                                      f"prototype gate (years={landuse_years}) rejected it"),
         "bookend_strata.tif": (county(strata, OUTSIDE), OUTSIDE,
                                "LANDFIRE 2016/2024 strata S1-S5 over holes; 0 not a hole"),
         "nwos2022_published.tif": (county(nwos, NWOS_NODATA), NWOS_NODATA,
@@ -490,15 +528,21 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
         out_dir / GATE_REJECTIONS_CSV, index=False)
 
     summary = county_summary(fips, r, strata, land, crop, outside, rule, min_acres, scope, reach,
-                             patches, evt_gate=evt_gate, window=window)
+                             patches, evt_gate=evt_gate, window=window,
+                             landuse_rejected=landuse_rejected, landuse_years=landuse_years)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     return summary
 
 
 def county_summary(fips, r: BlockResult, strata, land, crop, outside, rule, min_acres,
                    scope, reach, patches: pd.DataFrame, *, evt_gate: EvtGatePolicy,
-                   window: DisturbanceWindow = DEFAULT_WINDOW) -> dict:
+                   window: DisturbanceWindow = DEFAULT_WINDOW,
+                   landuse_rejected: np.ndarray | None = None,
+                   landuse_years: int | None = None) -> dict:
+    """``landuse_rejected`` is the land-use gate's share of ``r.gate_rejected``; the rest is EVT's."""
     inside = ~outside
+    if landuse_rejected is None:
+        landuse_rejected = np.zeros(r.provenance.shape, dtype=bool)
 
     def c(a):  # crop to the county
         return a[crop] & inside
@@ -554,9 +598,10 @@ def county_summary(fips, r: BlockResult, strata, land, crop, outside, rule, min_
         "evt_gate": {
             "policy": str(evt_gate),
             "raw_proposal_acres": _acres(c(r.method_bits_raw > 0)),
-            "rejected_acres": _acres(c(r.gate_rejected)),
+            "rejected_acres": _acres(c(r.gate_rejected & ~landuse_rejected)),
             "patch_rejected_acres": _acres(patch_rejected),
         },
+        "landuse_gate": {"years": landuse_years, "rejected_acres": _acres(c(landuse_rejected))},
     }
 
 
@@ -688,6 +733,10 @@ def sum_county_summaries(summaries: list[dict]) -> dict:
     total["evt_gate"] = {"policy": first["evt_gate"]["policy"], **{
         k: round(sum(s["evt_gate"][k] for s in summaries), 1)
         for k in ("raw_proposal_acres", "rejected_acres", "patch_rejected_acres")}}
+    ungated = {"years": None, "rejected_acres": 0.0}
+    landuse = [s.get("landuse_gate", ungated) for s in summaries]
+    total["landuse_gate"] = {"years": landuse[0]["years"],
+                             "rejected_acres": round(sum(g["rejected_acres"] for g in landuse), 1)}
     return total
 
 
@@ -746,10 +795,13 @@ def main() -> None:
     parser.add_argument("--evt-gate", type=EvtGatePolicy,
                         default=DEFAULT_EVT_GATE, choices=list(EvtGatePolicy),
                         help="EVT 2022 classes an add-back proposal may land on (default: v4)")
+    parser.add_argument("--landuse-gate", type=Path, default=None,
+                        help="landuse_prototype_gate's landuse_gate.json, its .tif beside it "
+                             "(rejects persistent non-forest land use; default: off)")
     parser.add_argument("--stage", type=Stage, default=Stage.ALL, choices=list(Stage))
     args = parser.parse_args()
 
-    inputs = Inputs(obata=args.obata_tif, hansen=args.hansen_tif)
+    inputs = Inputs(obata=args.obata_tif, hansen=args.hansen_tif, landuse_gate=args.landuse_gate)
     if args.stage is Stage.ALL:
         for fips in args.counties:
             s = improve_county(fips, inputs, args.out_root, rule=args.rule,

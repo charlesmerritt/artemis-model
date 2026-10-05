@@ -20,6 +20,7 @@ from pipeline.s1_initial_state.county_improvement import (
     hansen_rule,
     improve_block,
     improve_county,
+    landuse_eligibility,
     obata_rule,
     Inputs,
     read_on_grid,
@@ -31,6 +32,7 @@ from pipeline.s1_initial_state.county_improvement import (
 )
 from pipeline.s1_initial_state.evt_gate import EvtGatePolicy
 from pipeline.s1_initial_state.impute_establishment import EstablishmentMode as M
+from pipeline.s1_initial_state.landuse_prototype_gate import LandUse, PrototypeGate
 from pipeline.s1_initial_state.ownership_repair import OwnershipProvenance as OP
 
 MODES = {1: M.SCALED_YOUNG, 2: M.DONOR_AS_IS, 3: M.SCALED_YOUNG, 4: M.SCALED_YOUNG}
@@ -367,3 +369,67 @@ def test_gate_rejected_is_a_raw_proposal_the_gate_stripped_from_every_method():
     r = block([[7, 0, 0, 0, 7]], bookends=[[0, 1, 1, 0, 0]], obata=[[0, 0, 1, 1, 0]],
               eligible=[[1, 1, 1, 0, 1]])
     assert r.gate_rejected[0].tolist() == [False, False, False, True, False]
+
+
+def _gate(tmp_path, trailing, transform, years=3):
+    """A saved prototype gate of ``years`` and its two-band raster beside it."""
+    path = tmp_path / "landuse_gate.json"
+    PrototypeGate({LandUse.MATURE_FOREST: np.ones((1, 64))}, years).save(path)
+    trailing = np.asarray(trailing, dtype=np.uint8)
+    with rasterio.open(path.with_suffix(".tif"), "w", driver="GTiff", height=trailing.shape[0],
+                       width=trailing.shape[1], count=2, dtype="uint8", crs="EPSG:5070",
+                       transform=transform) as dst:
+        dst.write(np.stack([trailing, np.ones_like(trailing)]))
+    return path
+
+
+def test_the_landuse_gate_passes_pixels_non_forest_for_fewer_than_its_fitted_years(tmp_path):
+    t = Affine(30, 0, 0, 0, -30, 30)
+    gate = _gate(tmp_path, [[0, 2, 3, 6]], t, years=3)
+    eligible, covered = landuse_eligibility(gate, Grid(t, (1, 4)))
+    assert eligible[0].tolist() == [True, True, False, False]
+    assert covered.all()
+
+
+def test_the_landuse_gate_reports_pixels_its_raster_does_not_cover(tmp_path):
+    gate = _gate(tmp_path, [[6, 6]], Affine(30, 0, 0, 0, -30, 30))
+    eligible, covered = landuse_eligibility(gate, Grid(Affine(30, 0, 30, 0, -30, 30), (1, 2)))
+    assert covered[0].tolist() == [True, False]
+    assert eligible[0].tolist() == [False, True]
+
+
+def test_county_summary_counts_landuse_rejections_apart_from_the_evt_gate():
+    # Pixel 3 fails EVT; pixel 2 passes EVT and fails the land-use gate.
+    evt_ok = np.array([[1, 1, 1, 0, 1]], dtype=bool)
+    landuse_ok = np.array([[1, 1, 0, 1, 1]], dtype=bool)
+    r = block([[7, 0, 0, 0, 7]], bookends=[[0, 1, 1, 0, 0]], obata=[[0, 0, 1, 1, 0]],
+              eligible=evt_ok & landuse_ok)
+    landuse_rejected = r.gate_rejected & evt_ok
+    whole = (slice(None), slice(None))
+    shape = r.provenance.shape
+    s = county_summary("12003", r, np.zeros(shape, dtype=np.uint8), np.ones(shape, dtype=bool),
+                       whole, np.zeros(shape, dtype=bool), ConsensusRule.UNION, 0.0, "all_forest",
+                       63, pd.DataFrame(r.assignments.assign(county_pixels=1)),
+                       evt_gate=EvtGatePolicy.AGRICULTURE_V1,
+                       landuse_rejected=landuse_rejected, landuse_years=3)
+    assert s["evt_gate"]["rejected_acres"] == round(PX, 1)
+    assert s["landuse_gate"] == {"years": 3, "rejected_acres": round(PX, 1)}
+
+
+def test_county_summary_without_a_landuse_gate_records_none():
+    r = block([[7, 0, 7]], bookends=[[0, 1, 0]])
+    shape = r.provenance.shape
+    s = county_summary("12003", r, np.zeros(shape, dtype=np.uint8), np.ones(shape, dtype=bool),
+                       (slice(None), slice(None)), np.zeros(shape, dtype=bool), ConsensusRule.UNION,
+                       0.0, "all_forest", 63, pd.DataFrame(r.assignments.assign(county_pixels=1)),
+                       evt_gate=EvtGatePolicy.AGRICULTURE_V1)
+    assert s["landuse_gate"] == {"years": None, "rejected_acres": 0.0}
+
+
+def test_landuse_gate_rejections_sum_over_counties_and_old_summaries_count_as_ungated():
+    a, b = county("12001", "Alachua", 1.0, 2.0, 0.5), county("12003", "Baker", 2.0, 3.0, 1.0)
+    a["landuse_gate"] = {"years": 3, "rejected_acres": 1.04}
+    b["landuse_gate"] = {"years": 3, "rejected_acres": 2.03}
+    assert sum_county_summaries([a, b])["landuse_gate"] == {"years": 3, "rejected_acres": 3.1}
+    old = county("12007", "Bradford", 1.0, 1.0, 1.0)
+    assert sum_county_summaries([old])["landuse_gate"] == {"years": None, "rejected_acres": 0.0}
