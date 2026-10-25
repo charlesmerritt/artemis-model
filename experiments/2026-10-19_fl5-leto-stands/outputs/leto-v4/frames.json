@@ -1,0 +1,200 @@
+{
+  "pixels_in_plan_acres": 1157493,
+  "cycles": [
+    {
+      "cycle": 0,
+      "year": 2022,
+      "mean_standing_cuft_ac": 1416.3
+    },
+    {
+      "cycle": 1,
+      "year": 2027,
+      "mean_standing_cuft_ac": 1667.7,
+      "partial_acres_painted": 76595,
+      "partial_acres_plan": 76581,
+      "partial_stands": 2840,
+      "clearcut_acres_painted": 132638,
+      "clearcut_acres_plan": 132587,
+      "clearcut_stands": 4322,
+      "planned_cuft": 373951876.58997715,
+      "target_cuft": 387529000.0,
+      "deviation_pct": -3.5,
+      "top_prescriptions_acres": {
+        "natural_short_rotation": 70470.0,
+        "pine_plantation_long_rotation": 67621.0,
+        "pine_plantation_short_rotation": 34647.0
+      }
+    },
+    {
+      "cycle": 2,
+      "year": 2032,
+      "mean_standing_cuft_ac": 1892.6,
+      "partial_acres_painted": 102485,
+      "partial_acres_plan": 102470,
+      "partial_stands": 6453,
+      "clearcut_acres_painted": 110230,
+      "clearcut_acres_plan": 110206,
+      "clearcut_stands": 4811,
+      "planned_cuft": 375454356.51006293,
+      "target_cuft": 387529000.0,
+      "deviation_pct": -3.1,
+      "top_prescriptions_acres": {
+        "natural_short_rotation": 48904.0,
+        "pine_plantation_short_rotation": 44814.0,
+        "pine_plantation_long_rotation": 44063.0
+      }
+    },
+    {
+      "cycle": 3,
+      "year": 2037,
+      "mean_standing_cuft_ac": 2033.5,
+      "partial_acres_painted": 121262,
+      "partial_acres_plan": 121241,
+      "partial_stands": 8411,
+      "clearcut_acres_painted": 96239,
+      "clearcut_acres_plan": 96216,
+      "clearcut_stands": 5098,
+      "planned_cuft": 375469188.1725936,
+      "target_cuft": 387529000.0,
+      "deviation_pct": -3.1,
+      "top_prescriptions_acres": {
+        "pine_plantation_long_rotation": 49929.0,
+        "pine_plantation_short_rotation": 43248.0,
+        "natural_short_rotation": 34417.0
+      }
+    },
+    {
+      "cycle": 4,
+      "year": 2042,
+      "mean_standing_cuft_ac": 2108.9,
+      "partial_acres_painted": 157431,
+      "partial_acres_plan": 157399,
+      "partial_stands": 12354,
+      "clearcut_acres_painted": 86574,
+      "clearcut_acres_plan": 86554,
+      "clearcut_stands": 5336,
+      "planned_cuft": 376306333.4699813,
+      "target_cuft": 387529000.0,
+      "deviation_pct": -2.9,
+      "top_prescriptions_acres": {
+        "pine_plantation_short_rotation": 59265.0,
+        "public_thin_restore": 39057.0,
+        "public_selection_light": 33378.0
+      }
+    },
+    {
+      "cycle": 5,
+      "year": 2047,
+      "mean_standing_cuft_ac": 2144.1,
+      "partial_acres_painted": 173770,
+      "partial_acres_plan": 173739,
+      "partial_stands": 13194,
+      "clearcut_acres_painted": 75594,
+      "clearcut_acres_plan": 75576,
+      "clearcut_stands": 5170,
+      "planned_cuft": 377459217.2799569,
+      "target_cuft": 387529000.0,
+      "deviation_pct": -2.6,
+      "top_prescriptions_acres": {
+        "pine_plantation_short_rotation": 60471.0,
+        "public_thin_restore": 41626.0,
+        "pine_plantation_long_rotation": 41027.0
+      }
+    },
+    {
+      "cycle": 6,
+      "year": 2052,
+      "mean_standing_cuft_ac": 2212.2,
+      "partial_acres_painted": 202381,
+      "partial_acres_plan": 202342,
+      "partial_stands": 16898,
+      "clearcut_acres_painted": 84746,
+      "clearcut_acres_plan": 84718,
+      "clearcut_stands": 6166,
+      "planned_cuft": 378802292.5641979,
+      "target_cuft": 387529000.0,
+      "deviation_pct": -2.3,
+      "top_prescriptions_acres": {
+        "pine_plantation_short_rotation": 62889.0,
+        "pine_plantation_long_rotation": 50021.0,
+        "public_selection_light": 46163.0
+      }
+    },
+    {
+      "cycle": 7,
+      "year": 2057,
+      "mean_standing_cuft_ac": 2309.8,
+      "partial_acres_painted": 207449,
+      "partial_acres_plan": 207432,
+      "partial_stands": 16702,
+      "clearcut_acres_painted": 123541,
+      "clearcut_acres_plan": 123510,
+      "clearcut_stands": 5304,
+      "planned_cuft": 380163043.9601387,
+      "target_cuft": 387529000.0,
+      "deviation_pct": -1.9,
+      "top_prescriptions_acres": {
+        "natural_short_rotation": 80529.0,
+        "pine_plantation_short_rotation": 59986.0,
+        "public_selection_light": 45718.0
+      }
+    },
+    {
+      "cycle": 8,
+      "year": 2062,
+      "mean_standing_cuft_ac": 2386.8,
+      "partial_acres_painted": 173689,
+      "partial_acres_plan": 173663,
+      "partial_stands": 14705,
+      "clearcut_acres_painted": 115104,
+      "clearcut_acres_plan": 115079,
+      "clearcut_stands": 5660,
+      "planned_cuft": 380914547.51311487,
+      "target_cuft": 387529000.0,
+      "deviation_pct": -1.7,
+      "top_prescriptions_acres": {
+        "natural_short_rotation": 56947.0,
+        "pine_plantation_short_rotation": 54968.0,
+        "pine_plantation_long_rotation": 51532.0
+      }
+    },
+    {
+      "cycle": 9,
+      "year": 2067,
+      "mean_standing_cuft_ac": 2431.9,
+      "partial_acres_painted": 171524,
+      "partial_acres_plan": 171500,
+      "partial_stands": 15276,
+      "clearcut_acres_painted": 98264,
+      "clearcut_acres_plan": 98253,
+      "clearcut_stands": 5306,
+      "planned_cuft": 383719625.13159484,
+      "target_cuft": 387529000.0,
+      "deviation_pct": -1.0,
+      "top_prescriptions_acres": {
+        "pine_plantation_short_rotation": 65670.0,
+        "public_selection_light": 45718.0,
+        "public_thin_restore": 43504.0
+      }
+    },
+    {
+      "cycle": 10,
+      "year": 2072,
+      "mean_standing_cuft_ac": 2451.2,
+      "partial_acres_painted": 132370,
+      "partial_acres_plan": 132342,
+      "partial_stands": 11428,
+      "clearcut_acres_painted": 96842,
+      "clearcut_acres_plan": 96822,
+      "clearcut_stands": 5145,
+      "planned_cuft": 385864227.3039753,
+      "target_cuft": 387529000.0,
+      "deviation_pct": -0.4,
+      "top_prescriptions_acres": {
+        "pine_plantation_short_rotation": 60820.0,
+        "pine_plantation_long_rotation": 52756.0,
+        "family_uneven_aged_selection": 32543.0
+      }
+    }
+  ]
+}

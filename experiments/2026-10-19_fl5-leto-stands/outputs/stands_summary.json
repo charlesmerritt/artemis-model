@@ -1,0 +1,77 @@
+{
+  "inputs": {
+    "treemap": "data/processed/improved-rasters-evt2022-gate-v4/aoi_5county/young_plots/treemap2022_improved.tif",
+    "ownership": "data/processed/improved-rasters-evt2022-gate-v4/aoi_5county/nwos2022_improved.tif",
+    "leto_cfg": "DEFAULT_CFG (LETO v1 Maine baseline)"
+  },
+  "valid_cells": 5282776,
+  "forest_acres_cells": 1174862.1,
+  "add_back_acres_cells": 80201.8,
+  "ca_seconds": 56.9,
+  "parent_stands": 74818,
+  "parent_acre_median": 0.89,
+  "parent_stands_under_5_ac": 49117,
+  "management_units": 114727,
+  "management_unit_acres_geodesic": 1174633.1,
+  "scheduled_stands": 102109,
+  "scheduled_acres": 1157292.8,
+  "riparian_stands": 23465,
+  "riparian_acres": 34566.1,
+  "young_plot_stands": 5426,
+  "young_plot_acres": 86952.8,
+  "distinct_fvs_stands": 1502,
+  "dropped": {
+    "acres_on_masked_owners": 17340.4,
+    "masked_acres_by_county": {
+      "Baker": 1707.8,
+      "Columbia": 2003.1,
+      "Hamilton": 11386.7,
+      "Suwannee": 1982.8,
+      "Union": 260.0
+    },
+    "acres_without_a_baseline_age": 0.0
+  },
+  "acres_by_county": {
+    "Baker": 304826.4,
+    "Columbia": 341492.6,
+    "Hamilton": 198962.9,
+    "Suwannee": 199706.0,
+    "Union": 112304.9
+  },
+  "managed_acres_by_county": {
+    "Baker": 295885.4,
+    "Columbia": 331412.9,
+    "Hamilton": 193841.4,
+    "Suwannee": 195771.5,
+    "Union": 105815.4
+  },
+  "acres_by_owner_class": {
+    "corporate": 245336.3,
+    "family": 715762.1,
+    "federal": 151173.1,
+    "local": 35058.0,
+    "state": 9963.2
+  },
+  "attribute_provenance_share": {
+    "STDAGE": {
+      "FIA": 1.0,
+      "NEAREST": 0.0
+    },
+    "FORTYPCD": {
+      "FIA": 1.0,
+      "TREEMAP_RAT": 0.0
+    },
+    "BALIVE": {
+      "FIA": 1.0,
+      "TREEMAP_RAT": 0.0
+    },
+    "QMD": {
+      "FIA": 1.0,
+      "TREEMAP_RAT": 0.0
+    },
+    "TPA": {
+      "FIA": 1.0,
+      "TREEMAP_RAT": 0.0
+    }
+  }
+}
