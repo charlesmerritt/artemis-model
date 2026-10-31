@@ -23,8 +23,6 @@ The rule is deliberately minimal and deterministic:
   puts mature biomass on cut ground. Under :attr:`EstablishmentMode.DONOR_AS_IS` (S2:
   tree at both bookends) the donor's own rows are used verbatim. Decision record:
   ``docs/adr/0002-scaled-nearest-neighbour-establishment.md``.
-  :func:`establishment_tree_lists` (every patch gets the donor's verbatim rows) is
-  what ``statewide_repair`` still writes; it has not adopted the modes.
 
 Provenance stays explicit: nothing here rewrites measured plots. The repaired
 raster carries the donor ``TM_ID`` on recovered pixels plus a provenance band,
@@ -156,45 +154,6 @@ def donor_assignments(
 
     assignments = pd.DataFrame(rows).set_index("patch_id")
     return assignments, unresolved
-
-
-def establishment_tree_lists(
-    assignments: pd.DataFrame, tree_table: pd.DataFrame
-) -> pd.DataFrame:
-    """The donor plots' tree rows, verbatim, keyed to the patches they seed.
-
-    ``tree_table`` is the TreeMap tree table (one row per tree). Its ``TM_ID``
-    and ``PLT_CN`` columns are coerced to exact strings — a 19-digit
-    ``PLT_CN`` through a float is the bug class from AGENTS.md. Rows are
-    returned once per donor; patches sharing a donor share rows, so the frame
-    stays the size of the donor population, not the imputed acreage.
-    """
-    donor_ids = as_id_series(
-        assignments.loc[assignments["donor_tm_id"].notna(), "donor_tm_id"],
-        column="TM_ID",
-    )
-    table = tree_table.copy()
-    table["TM_ID"] = as_id_series(table["TM_ID"], column="TM_ID")
-    if "PLT_CN" in table.columns:
-        table["PLT_CN"] = as_id_series(table["PLT_CN"], column="PLT_CN")
-    report_key_overlap(
-        donor_ids, table["TM_ID"], left_name="patch donor", right_name="tree table"
-    )
-
-    donors = pd.DataFrame({"TM_ID": donor_ids}).drop_duplicates()
-    lists = donors.merge(table, on="TM_ID", how="inner")
-    resolved = assignments[assignments["donor_tm_id"].notna()]
-    keys = pd.DataFrame({
-        "TM_ID": as_id_series(resolved["donor_tm_id"], column="TM_ID"),
-        # patch id may be the index (donor_assignments output) or a column.
-        "patch_id": (
-            resolved["patch_id"] if "patch_id" in resolved.columns else resolved.index
-        ),
-        "acres": resolved["acres"],
-        "stratum": resolved["stratum"],
-    }).reset_index(drop=True)
-    return lists.merge(keys, on="TM_ID", how="inner")
-
 
 
 # ── scaled nearest-neighbour establishment ──────────────────────────────────────────────

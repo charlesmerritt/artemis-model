@@ -7,7 +7,6 @@ import pytest
 
 from pipeline.s1_initial_state.impute_establishment import (
     donor_assignments,
-    establishment_tree_lists,
     label_patches,
 )
 
@@ -90,37 +89,6 @@ def test_assignment_carries_patch_geometry_and_stratum():
     assert row["stratum"] == 1
     # S1 was cut before the 2016 vintage: establishment window closes at 2016.
     assert row["est_year_low"] is None and row["est_year_high"] == 2016
-
-
-def test_establishment_tree_lists_use_the_donor_plot_exactly():
-    tree_table = pd.DataFrame(
-        {
-            "TM_ID": ["55", "55", "12"],
-            "PLT_CN": ["17498047010478", "17498047010478", "236048879010661"],
-            "SP": ["131", "111", "131"],
-            "TPA": [50.0, 30.0, 120.0],
-        }
-    )
-    assignments = pd.DataFrame(
-        {"patch_id": [1], "donor_tm_id": ["55"], "pixels": [9], "acres": [2.0016], "stratum": [1]}
-    )
-    lists = establishment_tree_lists(assignments, tree_table)
-    # The donor's own rows, unmodified — the establishment list *is* the donor's list.
-    assert lists[lists.patch_id == 1]["SP"].tolist() == ["131", "111"]
-    assert lists[lists.patch_id == 1]["PLT_CN"].tolist() == ["17498047010478", "17498047010478"]
-    # IDs stayed strings end to end: no 1.7e+13 renderings anywhere.
-    assert lists["PLT_CN"].dtype == object or pd.api.types.is_string_dtype(lists["PLT_CN"])
-
-
-def test_large_plt_cn_survives_intact():
-    tree_table = pd.DataFrame(
-        {"TM_ID": ["55"], "PLT_CN": ["123456789012345678"], "SP": ["131"], "TPA": [50.0]}
-    )
-    assignments = pd.DataFrame(
-        {"patch_id": [1], "donor_tm_id": ["55"], "pixels": [4], "acres": [0.8896], "stratum": [2]}
-    )
-    lists = establishment_tree_lists(assignments, tree_table)
-    assert lists.loc[0, "PLT_CN"] == "123456789012345678"
 
 
 # ── scaled nearest-neighbour establishment ──────────────────────────────────────────────

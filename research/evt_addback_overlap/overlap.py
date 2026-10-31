@@ -32,7 +32,7 @@ import pandas as pd
 import rasterio
 from rasterio.windows import Window, from_bounds
 
-from pipeline.s1_initial_state.finalize_add_back import ACRES_PER_PIXEL
+from pipeline.s1_initial_state.bookends import ACRES_PER_PIXEL
 from pipeline.spatial_ref import assert_project_crs
 
 HERE = Path(__file__).resolve().parent

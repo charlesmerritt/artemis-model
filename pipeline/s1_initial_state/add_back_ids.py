@@ -62,7 +62,7 @@ from pipeline.s1_initial_state.add_back_stand_age import (
     stand_age,
 )
 from pipeline.s1_initial_state.county_improvement import Grid, TreeMapProvenance
-from pipeline.s1_initial_state.finalize_add_back import ACRES_PER_PIXEL
+from pipeline.s1_initial_state.bookends import ACRES_PER_PIXEL
 from pipeline.s1_initial_state.run_counties import RUN_MANIFEST
 from pipeline.spatial_ref import project_crs
 from pipeline.s1_initial_state.young_plot_library import (

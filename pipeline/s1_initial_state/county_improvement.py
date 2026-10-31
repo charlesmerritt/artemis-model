@@ -1,9 +1,19 @@
 """County-by-county improvement of TreeMap 2022 and the Harris/NWOS 2022 ownership raster.
 
-The five-county pilot (Baker, Columbia, Hamilton, Suwannee, Union) runs one county at a
-time. Each county is saved on its own, and the counties are then stitched into the AOI.
-Adding a county is one more FIPS on the command line, and that is the path to
-statewide. Deck: ``docs/improved-rasters-fl/presentation.html``.
+The raster repair runs on a set of counties or a whole state, one county per process, and
+stitches them into one mosaic:
+
+    uv run python -m pipeline.s1_initial_state.county_improvement --state FL \
+        --region-dir <inputs>/fl --obata-tif <lastDist.tif> --workers 4
+
+A region folder holds one state's prepared inputs (:class:`Region`, written by
+:mod:`pipeline.s1_initial_state.region_inputs`): its hole strata, Harris ownership and Hansen
+on the TreeMap grid, and the AlphaEarth hole model fitted on that region with its scores.
+The model is fitted per region; Florida's passes no Maine pixel. ``--recipe`` (default
+``v4``) names the whole decision: consensus rule, EVT gate and disturbance window
+(:class:`Recipe`). Counties already done under the recipe are skipped, so a run resumes;
+``run_log.jsonl`` under ``--out-root`` records each county's time, peak memory or traceback.
+Deck: ``docs/improved-rasters-fl/presentation.html``.
 
 Per county:
 
@@ -18,13 +28,11 @@ Per county:
    (LANDFIRE 2016/2024 strata plus the AlphaEarth gate) always runs. Obata and Hansen
    run when their rasters are supplied (``--obata-tif``, ``--hansen-tif``); otherwise
    they are pending.
-4. **Decision.** The EVT 2022 gate (:mod:`evt_gate`, ``--evt-gate``) limits every method's
-   proposals to eligible LANDFIRE 2022 classes. ``ConsensusRule`` (``--rule``) then combines
-   them, and the 5 ac minimum patch area applies. A gate with a patch veto (v4: quarries)
-   then rejects whole patches. ``--disturbance-window`` sets the years Obata and Hansen cuts
-   must fall in. The defaults are the v4 decision: bookends, or Obata and Hansen together;
-   v3's classes plus the quarry patch veto; 2012-2022 for both detectors. That rule needs
-   both detectors' rasters, and a run without them stops before reading anything.
+4. **Decision.** The recipe's EVT 2022 gate (:mod:`evt_gate`) limits every method's
+   proposals to eligible LANDFIRE 2022 classes. Its ``ConsensusRule`` then combines them, and
+   the 5 ac minimum patch area applies. A gate with a patch veto (v4: quarries) then rejects
+   whole patches. Its disturbance window sets the years Obata and Hansen cuts must fall in.
+   Obata covers Landsat p17/r39 only; elsewhere it proposes nothing, so v4 is bookends only.
 5. **Vegetation.** Each accepted patch takes the modal TreeMap plot (``TM_ID``) in the
    nearest ring that has any (:func:`impute_establishment.donor_assignments`). Its
    bookend stratum sets the establishment mode (``config/establishment.yaml``): a cut
@@ -34,17 +42,18 @@ Per county:
 6. **Ownership.** Improved-forest pixels NWOS does not carry as forest take the nearest
    known owner (:mod:`ownership_repair`).
 
-Outputs, one folder per county under ``/mnt/d/improved-rasters/counties/<fips>_<name>/``:
+Outputs, one folder per county under ``<out-root>/counties/<fips>_<name>/``:
 ``treemap2022_{published,improved,provenance}.tif``,
 ``nwos2022_{published,improved,provenance}.tif``, ``add_back_method_bits.tif`` (after the
 gate) and ``add_back_method_bits_raw.tif`` (before it), ``evt2022_add_back_eligible.tif``,
 ``evt2022_gate_rejected.tif``, ``evt2022_gate_rejections.csv``, ``bookend_strata.tif``,
 ``establishment_patches.csv`` and ``summary.json``. ``stitch`` writes the same rasters and
-rejections for the AOI under ``aoi_5county/``, a ``manifest.json`` naming the gate, plus
+rejections under ``<state>_statewide/`` or ``aoi_<n>county/``, a ``manifest.json`` naming the
+recipe and inputs, plus
 ``establishment_tree_lists.csv`` keyed by ``(TM_ID, establishment_mode)`` and, in its
 ``summary.json``, the live basal area and TPA the added-back acres carry with mature
 donors vs. as established, and any donor that establishes nothing. Its ``patches`` counts
-the stitched raster's added-back patches, so one crossing a county line counts once.
+the stitched raster's added-back patches, so one crossing a county line counts once. ``check`` compares the mosaic with TreeMap and its summary.
 
 Dating and aging the add-back pixels (ADR 0003) is a second pass over a run folder:
 :mod:`pipeline.s1_initial_state.add_back_stand_age`, then
@@ -59,7 +68,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import resource
+import time
+import traceback
 from collections.abc import Mapping
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from pathlib import Path
@@ -70,12 +84,11 @@ import rasterio
 from rasterio import features
 from scipy import ndimage
 from rasterio.transform import Affine
-from rasterio.windows import Window
+from rasterio.windows import Window, from_bounds
 
 from pipeline.ids import as_id_series, read_id_csv_rows
 from pipeline.spatial_ref import assert_project_crs, project_crs, resolution_m, to_project_crs
 from pipeline.s1_initial_state.add_back_methods import (
-    DEFAULT_RULE,
     METHOD_PRIORITY,
     AddBackMethod,
     ConsensusRule,
@@ -83,8 +96,16 @@ from pipeline.s1_initial_state.add_back_methods import (
     method_bits,
     priority_attribution,
 )
-from pipeline.s1_initial_state.evt_gate import DEFAULT_EVT_GATE, EvtGatePolicy, eligibility
-from pipeline.s1_initial_state.finalize_add_back import ACRES_PER_PIXEL, apply_mmu
+from pipeline.s1_initial_state.bookends import (
+    ACRES_PER_PIXEL,
+    GatedScores,
+    LegendCodes,
+    apply_mmu,
+    legend_code_sets,
+    scored_add_back,
+    stratify_block,
+)
+from pipeline.s1_initial_state.evt_gate import EvtGatePolicy, eligibility
 from pipeline.s1_initial_state.impute_establishment import (
     EstablishmentMode,
     donor_assignments,
@@ -102,18 +123,11 @@ from pipeline.s1_initial_state.ownership_repair import (
     OwnershipRepairScope,
     repair_ownership,
 )
-from pipeline.s1_initial_state.statewide_repair import (
-    FLGrid,
-    GatedScores,
-    legend_code_sets,
-    scored_add_back,
-    stamp_donors,
-    stratify_block,
-)
 
 AOI_COUNTIES = {"12003": "Baker", "12023": "Columbia", "12047": "Hamilton",
                 "12121": "Suwannee", "12125": "Union"}
-OUT_ROOT = Path("/mnt/d/improved-rasters")
+DATA_ROOT = Path("/mnt/d")   # the data drive; R2 ``artemis-r2/data`` mirrors it
+OUT_ROOT = DATA_ROOT / "improved-rasters"
 AOI_NAME = "aoi_5county"
 PAD_PX = 64          # wider than the widest donor ring (63 px) and any sub-MMU patch
 OUTSIDE = 255        # uint8 nodata outside the county
@@ -127,7 +141,7 @@ HANSEN_TREECOVER_MIN = 30    # only ground that carried canopy in 2000
 class DisturbanceWindow(StrEnum):
     """The years an Obata cut or Hansen loss must fall in for the method to propose a pixel."""
     PUBLISHED = "obata2010_hansen2001_2022"  # v1-v3: OBATA_YEARS and HANSEN_LOSSYEAR
-    Y2012_2022 = "2012_2022"                 # v4, the default: both detectors 2012-2022
+    Y2012_2022 = "2012_2022"                 # v4: both detectors 2012-2022
 
     @property
     def obata_years(self) -> tuple[int, int]:
@@ -139,12 +153,63 @@ class DisturbanceWindow(StrEnum):
         return HANSEN_LOSSYEAR if self is DisturbanceWindow.PUBLISHED else (12, 22)
 
 
-DEFAULT_WINDOW = DisturbanceWindow.Y2012_2022
+@dataclass(frozen=True)
+class RecipeSettings:
+    rule: ConsensusRule
+    evt_gate: EvtGatePolicy
+    window: DisturbanceWindow
+
+
+class Recipe(StrEnum):
+    """A complete set of add-back decision settings, so no run mixes parts of two."""
+    V1 = "v1"   # union of the three methods; EVT gate v1 (agriculture); the published window
+    V2 = "v2"   # v1 with EVT gate v2 (and developed)
+    V3 = "v3"   # v1 with EVT gate v3 (and 7997 pasture)
+    V4 = "v4"   # bookends, or Obata and Hansen together; gate v3 and the quarry veto; 2012-2022
+
+    @property
+    def rule(self) -> ConsensusRule:
+        return RECIPES[self].rule
+
+    @property
+    def evt_gate(self) -> EvtGatePolicy:
+        return RECIPES[self].evt_gate
+
+    @property
+    def window(self) -> DisturbanceWindow:
+        return RECIPES[self].window
+
+    def require(self, inputs: Inputs) -> None:
+        """Raise unless ``inputs`` names every raster the recipe reads.
+
+        Every recipe reads all three methods: a pending method would silently change the
+        decision (``union`` without Obata) or fail deep in a county (``v4``'s rule).
+        """
+        missing = [name for name in REQUIRED_INPUTS if getattr(inputs, name) is None]
+        if missing:
+            raise ValueError(f"recipe {self} needs {', '.join(missing)}: none given")
+
+
+RECIPES = {
+    Recipe.V1: RecipeSettings(ConsensusRule.UNION, EvtGatePolicy.AGRICULTURE_V1,
+                              DisturbanceWindow.PUBLISHED),
+    Recipe.V2: RecipeSettings(ConsensusRule.UNION, EvtGatePolicy.AGRICULTURE_DEVELOPED_V2,
+                              DisturbanceWindow.PUBLISHED),
+    Recipe.V3: RecipeSettings(ConsensusRule.UNION, EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_V3,
+                              DisturbanceWindow.PUBLISHED),
+    Recipe.V4: RecipeSettings(ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN,
+                              EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4,
+                              DisturbanceWindow.Y2012_2022),
+}
+# The bookends' AlphaEarth scores and model, the ownership repaired alongside, the detectors.
+REQUIRED_INPUTS = ("scored", "model", "ownership", "obata", "hansen")
 
 
 class Stage(StrEnum):
-    ALL = "all"          # run each county, then stitch
-    STITCH = "stitch"    # stitch the county outputs already saved
+    ALL = "all"            # run the counties not yet done, stitch, check
+    COUNTIES = "counties"  # run the counties not yet done
+    STITCH = "stitch"      # stitch the county outputs already saved
+    CHECK = "check"        # compare the stitched mosaic with TreeMap and its summary
 
 
 class TreeMapProvenance(IntEnum):
@@ -170,18 +235,83 @@ PROVENANCE_DESCRIPTION = ("0 water, 1 published, 2 added back (donor as is), 3 u
 
 
 @dataclass(frozen=True)
+class Region:
+    """One state's or region's prepared inputs, in one folder, by fixed names.
+
+    :mod:`pipeline.s1_initial_state.region_inputs` writes the strata, Hansen and ownership
+    and runs the hole-model refit that writes the rest.
+    """
+    dir: Path
+
+    @property
+    def strata(self) -> Path:          # LANDFIRE 2016/2024 strata S1-S5 over the region's holes
+        return self.dir / "treemap_strata.tif"
+
+    @property
+    def hansen(self) -> Path:          # band 1 lossyear, band 2 treecover2000
+        return self.dir / "hansen.tif"
+
+    @property
+    def ownership(self) -> Path:       # Harris/NWOS 2022
+        return self.dir / "us_forest_ownership.tif"
+
+    @property
+    def sample_points(self) -> Path:   # sample_hole_points
+        return self.dir / "hole_sample_points.csv"
+
+    @property
+    def embeddings(self) -> Path:      # embed_holes sample
+        return self.dir / "hole_embeddings.csv"
+
+    @property
+    def model(self) -> Path:           # classify_holes: the region's Stage A / Stage B fit
+        return self.dir / "hole_model.json"
+
+    @property
+    def scored(self) -> Path:          # score_holes_statewide over the strata grid
+        return self.dir / "hole_prob_similarity.tif"
+
+    def missing_for_run(self) -> list[str]:
+        """The files a county run reads that the folder does not have yet."""
+        return sorted(p.name for p in (self.hansen, self.model, self.scored, self.ownership)
+                      if not p.exists())
+
+
+SHARED_SOURCES = {   # under the data root, the same for every region
+    "treemap": "TreeMap-2022/Data/TreeMap2022_CONUS.tif",
+    "tree_table": "TreeMap-2022/Data/TreeMap2022_CONUS_Tree_Table.csv",
+    "landfire": "landfire",
+    "counties": "county_p010g.shp_nt00934/countyp010g.shp",
+}
+
+
+@dataclass(frozen=True)
 class Inputs:
-    treemap: Path = Path("/mnt/d/TreeMap-2022/Data/TreeMap2022_CONUS.tif")
-    tree_table: Path = Path("/mnt/d/TreeMap-2022/Data/TreeMap2022_CONUS_Tree_Table.csv")
-    landfire: Path = Path("/mnt/d/landfire")
-    # The statewide AlphaEarth S3/S4 scores and fitted thresholds (score_holes_statewide),
-    # and NWOS already warped onto the Florida grid (prepare_ownership_fl), from R2.
-    scored: Path = OUT_ROOT / "inputs/hole_prob_similarity_statewide.tif"
-    model: Path = OUT_ROOT / "inputs/hole_model.json"
-    ownership: Path = OUT_ROOT / "inputs/us_forest_ownership_fl.tif"
-    counties: Path = Path("/mnt/d/county_p010g.shp_nt00934/countyp010g.shp")
+    treemap: Path = DATA_ROOT / SHARED_SOURCES["treemap"]
+    tree_table: Path = DATA_ROOT / SHARED_SOURCES["tree_table"]
+    landfire: Path = DATA_ROOT / SHARED_SOURCES["landfire"]
+    counties: Path = DATA_ROOT / SHARED_SOURCES["counties"]
+    # Per region (Region): the AlphaEarth S3/S4 scores and fitted thresholds, and NWOS on the
+    # TreeMap grid. No default: a region must never read another region's model by accident.
+    scored: Path | None = None
+    model: Path | None = None
+    ownership: Path | None = None
     obata: Path | None = None    # geepipe lastDist (disturbance year) on the TreeMap grid
     hansen: Path | None = None   # band 1 lossyear, band 2 treecover2000, on the TreeMap grid
+
+    @classmethod
+    def at(cls, data_root: Path, **paths: Path | None) -> Inputs:
+        """The shared sources under ``data_root`` (the drive or a mirror of it)."""
+        return cls(**{name: Path(data_root) / rel for name, rel in SHARED_SOURCES.items()}, **paths)
+
+    @classmethod
+    def for_region(cls, region_dir: Path, *, obata: Path | None, hansen: Path | None = None,
+                   **paths: Path) -> Inputs:
+        """A region folder's inputs; ``hansen`` overrides its ``hansen.tif`` (the FL5 gate
+        reads the Earth Engine export the releases read)."""
+        region = Region(Path(region_dir))
+        return cls(scored=region.scored, model=region.model, ownership=region.ownership,
+                   obata=obata, hansen=hansen or region.hansen, **paths)
 
     @property
     def vat(self) -> Path:
@@ -199,9 +329,28 @@ class Grid:
     shape: tuple[int, int]
 
 
+@dataclass(frozen=True)
+class Lattice:
+    """TreeMap 2022's 30 m EPSG:5070 lattice, anchored at its own top-left origin."""
+
+    left: float
+    top: float
+    pixel: float = PIXEL
+
+    def window(self, bounds: tuple[float, float, float, float]):
+        """Smallest whole-pixel window covering ``bounds``, plus its transform."""
+        window = from_bounds(*bounds, Affine(self.pixel, 0, self.left, 0, -self.pixel, self.top))
+        col_off, row_off = int(np.floor(window.col_off)), int(np.floor(window.row_off))
+        width = int(np.ceil(window.col_off + window.width)) - col_off
+        height = int(np.ceil(window.row_off + window.height)) - row_off
+        return Window(col_off, row_off, width, height), Affine(
+            self.pixel, 0, self.left + col_off * self.pixel, 0, -self.pixel,
+            self.top - row_off * self.pixel)
+
+
 def county_grid(bounds, treemap_transform: Affine, pad: int = PAD_PX) -> Grid:
     """The county's bounding box snapped to the TreeMap grid, padded by ``pad`` pixels."""
-    window, t = FLGrid(treemap_transform.c, treemap_transform.f).window(bounds)
+    window, t = Lattice(treemap_transform.c, treemap_transform.f).window(bounds)
     transform = Affine(PIXEL, 0, t.c - pad * PIXEL, 0, -PIXEL, t.f + pad * PIXEL)
     return Grid(transform, (int(window.height) + 2 * pad, int(window.width) + 2 * pad))
 
@@ -233,16 +382,32 @@ def read_on_grid(path: Path, grid: Grid, *, fill, indexes: int | list[int] = 1) 
 
 
 def obata_rule(last_disturbance_year: np.ndarray,
-               window: DisturbanceWindow = DEFAULT_WINDOW) -> np.ndarray:
+               window: DisturbanceWindow = DisturbanceWindow.Y2012_2022) -> np.ndarray:
     first, last = window.obata_years
     return (last_disturbance_year >= first) & (last_disturbance_year <= last)
 
 
 def hansen_rule(lossyear: np.ndarray, treecover2000: np.ndarray,
-                window: DisturbanceWindow = DEFAULT_WINDOW) -> np.ndarray:
+                window: DisturbanceWindow = DisturbanceWindow.Y2012_2022) -> np.ndarray:
     first, last = window.hansen_lossyear
     return ((lossyear >= first) & (lossyear <= last)
             & (treecover2000 >= HANSEN_TREECOVER_MIN))
+
+
+def stamp_donors(ids: np.ndarray, labels: np.ndarray, assignments: pd.DataFrame) -> np.ndarray:
+    """Write each patch's donor ``TM_ID`` into ``ids`` in place; return the recovered mask.
+
+    A patch with no reachable donor stays a hole: stamping it would write ``TM_ID`` 0
+    (no plot) as if recovered, which FVS cannot initialize.
+    """
+    donor_per_patch = np.zeros(int(labels.max()) + 1, dtype=np.uint32)
+    for patch_id, value in assignments.get("donor_tm_id", pd.Series(dtype=object)).items():
+        if pd.notna(value):
+            donor_per_patch[patch_id] = int(value)
+    stamped = donor_per_patch[labels]
+    recovered = stamped > 0
+    ids[recovered] = stamped[recovered]
+    return recovered
 
 
 PATCH_COLUMNS = ["pixels", "acres", "stratum", "donor_tm_id", "est_year_low", "est_year_high",
@@ -415,9 +580,23 @@ class GridDecision:
     eligible: np.ndarray
 
 
-def decide_on_grid(inputs: Inputs, grid: Grid, tm_nodata, *, rule: ConsensusRule, min_acres: float,
+def hole_strata(tm_ids: np.ndarray, evt: Mapping[int, np.ndarray],
+                codes: Mapping[int, LegendCodes]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Land, holes and their bookend strata. ``tm_ids`` is 0 where TreeMap has no plot.
+
+    Land is LANDFIRE EVT 2022 that is neither water nor nodata. A hole is land TreeMap does
+    not map; its stratum (S1-S5) comes from the 2016 and 2024 vintages, 0 off the holes.
+    """
+    land = (evt[2022] != codes[2022].water) & (evt[2022] >= 0) & (evt[2022] != 32767)
+    hole = (tm_ids == 0) & land
+    strata = stratify_block(evt[2016], evt[2024], codes[2016], codes[2024])
+    strata[~hole] = 0
+    return land, hole, strata
+
+
+def decide_on_grid(inputs: Inputs, grid: Grid, tm_nodata, *, recipe: Recipe, min_acres: float,
                    stratum_modes: Mapping[int, EstablishmentMode], scope: OwnershipRepairScope,
-                   reach: float, evt_gate: EvtGatePolicy, window: DisturbanceWindow) -> GridDecision:
+                   reach: float) -> GridDecision:
     """Read every input onto ``grid`` and decide its holes."""
     tm = read_on_grid(inputs.treemap, grid, fill=tm_nodata)
     tm_ids = np.where(tm == tm_nodata, 0, tm).astype(np.uint32)
@@ -427,41 +606,24 @@ def decide_on_grid(inputs: Inputs, grid: Grid, tm_nodata, *, rule: ConsensusRule
     for year in codes:
         with rasterio.open(inputs.evt(year)[0]) as src:
             evt[year] = read_on_grid(inputs.evt(year)[0], grid, fill=src.nodata)
-    land = (evt[2022] != codes[2022].water) & (evt[2022] >= 0) & (evt[2022] != 32767)
-    hole = (tm_ids == 0) & land
-    strata = stratify_block(evt[2016], evt[2024], codes[2016], codes[2024])
-    strata[~hole] = 0
+    land, hole, strata = hole_strata(tm_ids, evt, codes)
     scored = read_on_grid(inputs.scored, grid, fill=0, indexes=[1, 2])
     gate = GatedScores.from_model_json(inputs.model)
-    masks = _method_masks(inputs, grid, strata, hole, scored, gate, window)
+    masks = _method_masks(inputs, grid, strata, hole, scored, gate, recipe.window)
     nwos = read_on_grid(inputs.ownership, grid, fill=NWOS_NODATA)
-    eligible = eligibility(evt[2022], legends[2022], evt_gate)
-    r = improve_block(tm_ids, land, masks, strata, nwos, rule=rule, min_acres=min_acres,
+    eligible = eligibility(evt[2022], legends[2022], recipe.evt_gate)
+    r = improve_block(tm_ids, land, masks, strata, nwos, rule=recipe.rule, min_acres=min_acres,
                       stratum_modes=stratum_modes, scope=scope, reach=reach, eligible=eligible,
-                      patch_veto=evt_gate.patch_veto(evt[2022]))
+                      patch_veto=recipe.evt_gate.patch_veto(evt[2022]))
     return GridDecision(r, tm_ids, land, strata, nwos, evt[2022], legends[2022], eligible)
 
 
-def refuse_pending_detectors(rule: ConsensusRule, inputs: Inputs) -> None:
-    """Raise before any read when ``rule`` cannot decide with the detectors ``inputs`` supply.
-
-    Bookends always runs; Obata and Hansen run only when their rasters are given. The
-    rule's own check (:meth:`MethodMasks.combine`) decides, on one-pixel stand-ins.
-    """
-    ran = np.zeros(1, dtype=bool)
-    MethodMasks({AddBackMethod.BOOKENDS: ran,
-                 AddBackMethod.OBATA_DISTURBANCE: None if inputs.obata is None else ran,
-                 AddBackMethod.HANSEN_LOSS: None if inputs.hansen is None else ran}).combine(rule)
-
-
-def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_ROOT, *,
-                   rule: ConsensusRule = DEFAULT_RULE, min_acres: float = 5.0,
+def improve_county(fips: str, inputs: Inputs, out_root: Path = OUT_ROOT, *,
+                   recipe: Recipe = Recipe.V4, min_acres: float = 5.0,
                    scope: OwnershipRepairScope = OwnershipRepairScope.ALL_FOREST,
                    reach: float = MAX_DISTANCE_PX,
-                   stratum_modes: Mapping[int, EstablishmentMode] | None = None,
-                   evt_gate: EvtGatePolicy = DEFAULT_EVT_GATE,
-                   window: DisturbanceWindow = DEFAULT_WINDOW) -> dict:
-    refuse_pending_detectors(rule, inputs)
+                   stratum_modes: Mapping[int, EstablishmentMode] | None = None) -> dict:
+    recipe.require(inputs)
     if stratum_modes is None:
         stratum_modes = load_establishment_policy().stratum_modes
     geom = load_county(inputs.counties, fips)
@@ -470,9 +632,8 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
     pad = PAD_PX
     while True:
         grid = county_grid(geom.bounds, tm_transform, pad)
-        d = decide_on_grid(inputs, grid, tm_nodata, rule=rule, min_acres=min_acres,
-                           stratum_modes=stratum_modes, scope=scope, reach=reach,
-                           evt_gate=evt_gate, window=window)
+        d = decide_on_grid(inputs, grid, tm_nodata, recipe=recipe, min_acres=min_acres,
+                           stratum_modes=stratum_modes, scope=scope, reach=reach)
         inside = features.rasterize([(geom, 1)], out_shape=grid.shape, transform=grid.transform,
                                     fill=0, dtype="uint8").astype(bool)
         grown = required_pad((d.result.labels > 0) | d.result.patch_rejected, inside, pad)
@@ -497,6 +658,7 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
     tm_published = np.where(tm_ids > 0, tm_ids, np.uint32(tm_nodata)).astype(np.uint32)
     tm_improved = np.where(r.improved > 0, r.improved, np.uint32(tm_nodata)).astype(np.uint32)
     rejected = r.gate_rejected
+    evt_gate = recipe.evt_gate
     rasters = {
         "treemap2022_published.tif": (county(tm_published, tm_nodata), tm_nodata,
                                       "TreeMap 2022 TM_ID as published"),
@@ -539,17 +701,17 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
     gate_rejections(county(d.evt2022, 0), county(rejected, False), d.legend2022).to_csv(
         out_dir / GATE_REJECTIONS_CSV, index=False)
 
-    summary = county_summary(fips, r, strata, land, crop, outside, rule, min_acres, scope, reach,
-                             patches, evt_gate=evt_gate, window=window)
+    summary = county_summary(fips, r, strata, land, crop, outside, recipe, min_acres, scope, reach,
+                             patches)
     summary["pad_px"] = pad
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     return summary
 
 
-def county_summary(fips, r: BlockResult, strata, land, crop, outside, rule, min_acres,
-                   scope, reach, patches: pd.DataFrame, *, evt_gate: EvtGatePolicy,
-                   window: DisturbanceWindow = DEFAULT_WINDOW) -> dict:
+def county_summary(fips, r: BlockResult, strata, land, crop, outside, recipe: Recipe, min_acres,
+                   scope, reach, patches: pd.DataFrame) -> dict:
     inside = ~outside
+    rule = recipe.rule
 
     def c(a):  # crop to the county
         return a[crop] & inside
@@ -569,8 +731,9 @@ def county_summary(fips, r: BlockResult, strata, land, crop, outside, rule, min_
     return {
         "county_fips": fips,
         "county": AOI_COUNTIES.get(fips, fips),
+        "recipe": str(recipe),
         "rule": str(rule),
-        "disturbance_window": str(window),
+        "disturbance_window": str(recipe.window),
         "min_acres": min_acres,
         "county_acres": _acres(inside),
         "land_acres": _acres(c(land)),
@@ -603,7 +766,7 @@ def county_summary(fips, r: BlockResult, strata, land, crop, outside, rule, min_
             "unresolved_acres": _acres(c(oprov == OwnershipProvenance.UNRESOLVED)),
         },
         "evt_gate": {
-            "policy": str(evt_gate),
+            "policy": str(recipe.evt_gate),
             "raw_proposal_acres": _acres(c(r.method_bits_raw > 0)),
             "rejected_acres": _acres(c(r.gate_rejected)),
             "patch_rejected_acres": _acres(patch_rejected),
@@ -757,6 +920,8 @@ def sum_county_summaries(summaries: list[dict]) -> dict:
         for m in first["added_back_acres_by_mode"]}
     total["methods"] = {m: first["methods"][m]["status"] for m in first["methods"]}
     total["rule"] = first["rule"]
+    if "recipe" in first:
+        total["recipe"] = first["recipe"]
     if "disturbance_window" in first:
         total["disturbance_window"] = first["disturbance_window"]
     total["evt_gate"] = {"policy": first["evt_gate"]["policy"], **{
@@ -765,9 +930,16 @@ def sum_county_summaries(summaries: list[dict]) -> dict:
     return total
 
 
-def stitch(fips_list: list[str], out_root: Path = OUT_ROOT, inputs: Inputs = Inputs(),
-           name: str = AOI_NAME) -> dict:
+def stitch(fips_list: list[str], out_root: Path, inputs: Inputs, name: str = AOI_NAME) -> dict:
+    """Mosaic every county's rasters and sum their tables; every county must be done, under
+    one recipe."""
     dirs = [county_dir(out_root, f) for f in fips_list]
+    missing = [f for f, d in zip(fips_list, dirs) if not (d / "summary.json").exists()]
+    if missing:
+        raise ValueError(f"{len(missing)} counties have no outputs yet: {missing}")
+    recipes = {json.loads((d / "summary.json").read_text()).get("recipe") for d in dirs}
+    if len(recipes) > 1:
+        raise ValueError(f"counties decided under different recipes: {sorted(map(str, recipes))}")
     out_dir = out_root / name
     out_dir.mkdir(parents=True, exist_ok=True)
     overlaps = {}
@@ -796,51 +968,186 @@ def stitch(fips_list: list[str], out_root: Path = OUT_ROOT, inputs: Inputs = Inp
 
 def run_manifest(total: dict, inputs: Inputs) -> dict:
     """What produced the AOI outputs: the decision settings and the input paths."""
-    return {"counties": total["counties"], "rule": total["rule"],
+    return {"counties": total["counties"], "recipe": total.get("recipe"), "rule": total["rule"],
             "disturbance_window": total.get("disturbance_window"),
             "evt_gate": total["evt_gate"]["policy"], "methods": total["methods"],
             "inputs": {k: None if v is None else str(v) for k, v in vars(inputs).items()}}
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__,
+# ── a set of counties or a state ────────────────────────────────────────────────────────
+
+RUN_LOG = "run_log.jsonl"
+BIG_COUNTY_PX = 20_000_000   # run alone: Monroe FL's grid (the Keys) is 47M px, the next 10.5M
+
+
+def state_counties(counties: Path, state: str) -> list[str]:
+    """Every county FIPS of ``state`` (postal code or state FIPS), sorted."""
+    import pyogrio
+
+    if not re.fullmatch(r"[A-Za-z]{2}|\d{2}", state):
+        raise ValueError(f"state {state!r} is neither a postal code nor a state FIPS")
+    column = "STATE_FIPS" if state.isdigit() else "STATE"
+    # OGR ignores fields left out of ``columns``, the filter's own included.
+    table = pyogrio.read_dataframe(counties, columns=["ADMIN_FIPS", column], read_geometry=False,
+                                   where=f"{column} = '{state.upper()}'")
+    if table.empty:
+        raise ValueError(f"no counties for state {state!r} in {counties}")
+    return sorted(table["ADMIN_FIPS"].astype(str).unique())
+
+
+def county_grid_pixels(counties: Path, fips_list: list[str]) -> dict[str, int]:
+    """Each county's padded grid size in pixels, at most one pixel more each way than
+    :func:`county_grid` snaps to; it orders the runs and finds the counties to run alone."""
+    import geopandas as gpd
+
+    wanted = ", ".join(f"'{f}'" for f in fips_list)
+    rows = gpd.read_file(counties, where=f"ADMIN_FIPS IN ({wanted})").to_crs(5070)
+    bounds = rows.dissolve("ADMIN_FIPS").bounds
+    width = np.ceil((bounds["maxx"] - bounds["minx"]) / PIXEL) + 1 + 2 * PAD_PX
+    height = np.ceil((bounds["maxy"] - bounds["miny"]) / PIXEL) + 1 + 2 * PAD_PX
+    return {str(f): int(w * h) for f, w, h in zip(bounds.index, width, height)}
+
+
+def run_batches(sizes: Mapping[str, int], big_px: int = BIG_COUNTY_PX) -> tuple[list[str], list[str]]:
+    """The counties to run one at a time and the rest, each largest grid first."""
+    order = sorted(sizes, key=lambda f: -sizes[f])
+    return [f for f in order if sizes[f] >= big_px], [f for f in order if sizes[f] < big_px]
+
+
+def log_run(out_root: Path, record: dict) -> None:
+    out_root.mkdir(parents=True, exist_ok=True)
+    with (out_root / RUN_LOG).open("a") as fh:
+        fh.write(json.dumps(record) + "\n")
+
+
+def done_counties(out_root: Path, recipe: Recipe) -> set[str]:
+    """Counties a run under ``recipe`` logged ok and whose outputs are still there."""
+    log = out_root / RUN_LOG
+    if not log.exists():
+        return set()
+    rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+    return {r["fips"] for r in rows if r["status"] == "ok" and r.get("recipe") == str(recipe)
+            and (county_dir(out_root, r["fips"]) / "summary.json").exists()}
+
+
+def peak_rss_gb() -> float:
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024 ** 2
+
+
+def run_county(fips: str, recipe: Recipe, inputs: Inputs, out_root: Path, **options) -> dict:
+    """One county, its wall time and peak memory, or its traceback; never raises."""
+    t = time.perf_counter()
+    record: dict = {"fips": fips, "recipe": str(recipe)}
+    try:
+        s = improve_county(fips, inputs, out_root, recipe=recipe, **options)
+        record.update(status="ok", added_back_acres=s["added_back_acres"], patches=s["patches"],
+                      pad_px=s["pad_px"])
+    except Exception:
+        record.update(status="error", error=traceback.format_exc())
+    record.update(seconds=round(time.perf_counter() - t, 1), peak_rss_gb=round(peak_rss_gb(), 3))
+    return record
+
+
+def run_counties(fips_list: list[str], recipe: Recipe, inputs: Inputs, out_root: Path, *,
+                 workers: int, sizes: Mapping[str, int], **options) -> list[dict]:
+    """The counties not yet done, each in a fresh process, logged to ``run_log.jsonl``."""
+    done = done_counties(out_root, recipe)
+    big, rest = run_batches({f: sizes[f] for f in fips_list if f not in done})
+    records = []
+    for batch, n in ((big, 1), (rest, workers)):
+        if not batch:
+            continue
+        with ProcessPoolExecutor(max_workers=n, max_tasks_per_child=1) as pool:
+            futures = {pool.submit(run_county, f, recipe, inputs, out_root, **options): f
+                       for f in batch}
+            for future in as_completed(futures):
+                record = future.result() | {"grid_px": sizes[futures[future]]}
+                log_run(out_root, record)
+                print(f"{record['fips']} {record['status']:<5} {record['seconds']:>7.1f} s "
+                      f"{record['peak_rss_gb']:>6.2f} GB {record['grid_px'] / 1e6:6.1f}M px",
+                      flush=True)
+                records.append(record)
+    return records
+
+
+def stitch_name(state: str | None, counties: list[str]) -> str:
+    return f"{state.lower()}_statewide" if state else f"aoi_{len(counties)}county"
+
+
+def check_stitched(out_dir: Path, inputs: Inputs) -> dict:
+    """The mosaic against its sources: published pixels == TreeMap, raster acres == summary."""
+    with rasterio.open(out_dir / "treemap2022_published.tif") as src:
+        published = src.read(1)
+        grid, nodata = Grid(src.transform, (src.height, src.width)), src.nodata
+    treemap = read_on_grid(inputs.treemap, grid, fill=nodata)
+    has = published != nodata
+    record: dict = {"published_px": int(has.sum()),
+                    "published_differs_from_treemap_px": int((published[has] != treemap[has]).sum())}
+    del published, treemap, has
+    with rasterio.open(out_dir / "treemap2022_provenance.tif") as src:
+        counts = np.bincount(src.read(1).ravel(), minlength=256)
+    acres = {code.name.lower(): round(float(counts[code]) * ACRES_PER_PIXEL, 1)
+             for code in TreeMapProvenance}
+    summary = json.loads((out_dir / "summary.json").read_text())
+    record.update(provenance_acres=acres, summary_added_back_acres=summary["added_back_acres"],
+                  raster_added_back_acres=round(acres["added_back"] + acres["added_back_young"], 1))
+    (out_dir / "check.json").write_text(json.dumps(record, indent=2))
+    return record
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--counties", nargs="+", default=list(AOI_COUNTIES),
-                        help="county FIPS codes, run one at a time (default: the 5-county AOI)")
+    parser.add_argument("--recipe", type=Recipe, default=Recipe.V4, choices=list(Recipe),
+                        help="the add-back decision: rule, EVT gate and window (default: v4)")
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument("--counties", nargs="+", help="county FIPS codes (default: the FL5 pilot)")
+    where.add_argument("--state", help="every county of a state, by postal code or FIPS (FL, 12)")
+    parser.add_argument("--region-dir", type=Path, required=True,
+                        help="the state's prepared inputs (region_inputs writes them)")
+    parser.add_argument("--obata-tif", type=Path, required=True,
+                        help="geepipe lastDist on the TreeMap grid; it reads 0 off its scene")
+    parser.add_argument("--hansen-tif", type=Path, default=None,
+                        help="override the region's hansen.tif")
+    parser.add_argument("--data-root", type=Path, default=DATA_ROOT,
+                        help="TreeMap, LANDFIRE and the counties under it (default: /mnt/d)")
     parser.add_argument("--out-root", type=Path, default=OUT_ROOT)
-    parser.add_argument("--rule", type=ConsensusRule, default=DEFAULT_RULE, choices=list(ConsensusRule),
-                        help="how the methods' proposals combine (default: v4's, which needs "
-                             "--obata-tif and --hansen-tif)")
     parser.add_argument("--min-acres", type=float, default=5.0)
     parser.add_argument("--ownership-scope", type=OwnershipRepairScope,
                         default=OwnershipRepairScope.ALL_FOREST, choices=list(OwnershipRepairScope))
-    parser.add_argument("--obata-tif", type=Path, default=None,
-                        help="geepipe lastDist raster on the TreeMap grid (enables the Obata method)")
-    parser.add_argument("--hansen-tif", type=Path, default=None,
-                        help="Hansen GFC lossyear/treecover2000 on the TreeMap grid (enables Hansen)")
-    parser.add_argument("--evt-gate", type=EvtGatePolicy,
-                        default=DEFAULT_EVT_GATE, choices=list(EvtGatePolicy),
-                        help="EVT 2022 classes an add-back proposal may land on (default: v4)")
-    parser.add_argument("--disturbance-window", type=DisturbanceWindow,
-                        default=DEFAULT_WINDOW, choices=list(DisturbanceWindow),
-                        help="years Obata cuts and Hansen loss must fall in (default: v4's, 2012-2022)")
-    parser.add_argument("--stitch-name", default=AOI_NAME,
-                        help="folder under --out-root the stitched rasters go in")
+    parser.add_argument("--stitch-name", default=None,
+                        help="folder under --out-root for the mosaic "
+                             "(default: <state>_statewide or aoi_<n>county)")
     parser.add_argument("--stage", type=Stage, default=Stage.ALL, choices=list(Stage))
-    args = parser.parse_args()
+    parser.add_argument("--workers", type=int, default=4, help="counties run at once")
+    return parser.parse_args(argv)
 
-    inputs = Inputs(obata=args.obata_tif, hansen=args.hansen_tif)
-    if args.stage is Stage.ALL:
-        for fips in args.counties:
-            s = improve_county(fips, inputs, args.out_root, rule=args.rule,
-                               min_acres=args.min_acres, scope=args.ownership_scope,
-                               evt_gate=args.evt_gate, window=args.disturbance_window)
-            young = s["added_back_acres_by_mode"][str(EstablishmentMode.SCALED_YOUNG)]
-            print(f"{fips} {s['county']:<9} holes {s['hole_acres']:>10,.0f} ac   "
-                  f"added back {s['added_back_acres']:>9,.0f} ac ({young:,.0f} scaled young)   "
-                  f"forest {s['published_forest_acres']:>10,.0f} -> {s['improved_forest_acres']:>10,.0f} ac")
-    total = stitch(args.counties, args.out_root, inputs, args.stitch_name)
-    print(json.dumps(total, indent=2))
+
+def main() -> None:
+    args = parse_args()
+    shared = Inputs.at(args.data_root)
+    inputs = Inputs.for_region(args.region_dir, obata=args.obata_tif, hansen=args.hansen_tif,
+                               **{name: getattr(shared, name) for name in SHARED_SOURCES})
+    absent = [str(p) for p in (inputs.scored, inputs.model, inputs.ownership, inputs.hansen,
+                               inputs.obata) if not p.exists()]
+    if absent:
+        raise SystemExit(f"missing inputs (run region_inputs first): {absent}")
+    fips = state_counties(inputs.counties, args.state) if args.state else (
+        args.counties or list(AOI_COUNTIES))
+    name = args.stitch_name or stitch_name(args.state, fips)
+    if args.stage in (Stage.ALL, Stage.COUNTIES):
+        runs = run_counties(fips, args.recipe, inputs, args.out_root, workers=args.workers,
+                            sizes=county_grid_pixels(inputs.counties, fips),
+                            min_acres=args.min_acres, scope=args.ownership_scope)
+        failed = [r["fips"] for r in runs if r["status"] != "ok"]
+        if failed:
+            raise SystemExit(f"{len(failed)} counties failed, see {args.out_root / RUN_LOG}: {failed}")
+    if args.stage in (Stage.ALL, Stage.STITCH):
+        total = stitch(fips, args.out_root, inputs, name)
+        print(json.dumps({k: total[k] for k in ("recipe", "added_back_acres", "improved_forest_acres",
+                                                "published_forest_acres", "patches")}, indent=2))
+    if args.stage in (Stage.ALL, Stage.CHECK):
+        print(json.dumps(check_stitched(args.out_root / name, inputs), indent=2))
 
 
 if __name__ == "__main__":

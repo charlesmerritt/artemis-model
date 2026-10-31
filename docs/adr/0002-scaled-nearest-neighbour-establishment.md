@@ -76,8 +76,8 @@ Committed numbers, query and filters: `config/young_stand_profiles.yaml`. Regene
   50 S2 donors give 1,981 verbatim rows.
 - Every scaled stand starts at age 5, whatever year it was cut. S1 patches, logged by
   2016, are at least six years old in 2022.
-- `statewide_repair` still writes verbatim donor lists and its own 0/1 provenance. It has
-  not adopted the modes.
+- `statewide_repair` wrote verbatim donor lists and its own 0/1 provenance and never adopted
+  the modes. It was retired; `county_improvement` is the one repair path.
 
 ## Alternatives considered
 

@@ -16,7 +16,7 @@ from affine import Affine
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pipeline.s1_initial_state import embed_holes, score_holes_statewide, statewide_repair
+from pipeline.s1_initial_state import bookends, embed_holes, score_holes_statewide
 
 
 # ---- the threshold gate -------------------------------------------------------------------
@@ -34,9 +34,9 @@ def test_gated_add_back_keeps_unconditional_strata_regardless_of_scores():
     strata[4:8] = 3  # S3
     scored = np.full((2, rows, cols), 0, dtype=np.uint16)  # prob 0, sim -1 everywhere
     hole = strata > 0
-    gate = statewide_repair.GatedScores(
+    gate = bookends.GatedScores(
         similarity_threshold=0.9, decision_threshold=0.5)
-    add_back = statewide_repair.scored_add_back(strata, hole, scored, gate)
+    add_back = bookends.scored_add_back(strata, hole, scored, gate)
     assert add_back[:4].all()          # S1: unconditional, low scores cannot veto
     assert not add_back[4:8].any()     # S3: below both thresholds stays a hole
 
@@ -54,19 +54,19 @@ def test_gated_add_back_accepts_conditional_strata_only_on_both_thresholds():
         out[1] = round((sim + 1) * embed_holes.SCORE_SCALE)
         return out
 
-    gate = statewide_repair.GatedScores(
+    gate = bookends.GatedScores(
         similarity_threshold=0.9, decision_threshold=0.5)
 
-    pass_both = statewide_repair.scored_add_back(
+    pass_both = bookends.scored_add_back(
         strata, np.ones((rows, cols), bool), scored_for(0.8, 0.95), gate)
     assert pass_both[0:3].all() and pass_both[3:6].all()
 
-    sim_only = statewide_repair.scored_add_back(
+    sim_only = bookends.scored_add_back(
         strata, np.ones((rows, cols), bool), scored_for(0.2, 0.95), gate)
     assert not sim_only[0:3].any() and not sim_only[3:6].any()
 
     # S2 stays unconditional whatever the scores say.
-    assert statewide_repair.scored_add_back(
+    assert bookends.scored_add_back(
         strata, np.ones((rows, cols), bool), scored_for(0.0, 0.0), gate)[6:9].all()
 
 
@@ -77,7 +77,7 @@ def test_gated_add_back_applies_the_mmu_and_respects_the_hole_mask():
     sim = np.full((rows, cols), 0.95)
     scored = np.stack([np.round(prob * embed_holes.SCORE_SCALE),
                        np.round((sim + 1) * embed_holes.SCORE_SCALE)]).astype(np.uint16)
-    gate = statewide_repair.GatedScores(
+    gate = bookends.GatedScores(
         similarity_threshold=0.9, decision_threshold=0.5)
 
     # An isolated pixel passes both thresholds but falls to the 5 ac MMU;
@@ -86,7 +86,7 @@ def test_gated_add_back_applies_the_mmu_and_respects_the_hole_mask():
     hole_masked[7, 0] = True
     hole_masked[0:6, 0:6] = True
     hole_masked[8:15, 8:15] = True
-    out = statewide_repair.scored_add_back(
+    out = bookends.scored_add_back(
         strata, hole_masked, scored, gate, min_acres=5.0)
     assert out[0:6, 0:6].all() and out[8:15, 8:15].all()
     assert out.sum() == 36 + 49  # both blocks survive, the lone pixel does not
