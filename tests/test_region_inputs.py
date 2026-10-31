@@ -158,6 +158,14 @@ def test_the_model_refit_runs_sampling_embedding_fitting_and_scoring_on_the_regi
                          "--out-tif", "/in/me/hole_prob_similarity.tif"]
 
 
+def test_a_zone_model_samples_with_the_data_roots_landfire_and_scores_its_own_strata():
+    r = Region(Path("/in/fl/models/l3_75"))
+    sample, _, _, score = ri.model_commands(r, landfire=Path("/mirror/landfire"),
+                                            score_strata=Path("/in/fl/models/l3_75/score_strata.tif"))
+    assert sample[-2:] == ["--landfire", "/mirror/landfire"]
+    assert score[score.index("--strata-tif") + 1] == "/in/fl/models/l3_75/score_strata.tif"
+
+
 # ── zones: one hole model per EPA Level IV ecoregion ────────────────────────────────────
 
 
@@ -246,3 +254,46 @@ def test_prepare_zones_writes_the_zone_raster_and_a_table_with_supply_and_models
     assert east.model_scope is ri.ModelScope.L3
     assert east.model == "l3_75"
     assert pd.read_csv(region.zone_table)["model"].tolist() == [west.model, "l3_75"]
+
+
+def _zone_table():
+    return pd.DataFrame({"zone_id": [1, 2, 3, 4, 5], "l4_code": ["75a", "75g", "75i", "76a", "65p"],
+                         "l3_code": ["75", "75", "75", "76", "65"],
+                         "model": ["75a", "l3_75", "l3_75", "l3_76", "region"]})
+
+
+def test_each_model_fits_on_its_zone_or_whole_parent_and_scores_only_its_own_zones():
+    models = ri.zone_models(_zone_table())
+    assert models == {"75a": ri.ZoneModel(fit=[1], score=[1]),
+                      "l3_75": ri.ZoneModel(fit=[1, 2, 3], score=[2, 3]),
+                      "l3_76": ri.ZoneModel(fit=[4], score=[4])}   # "region" is not refitted
+
+
+def test_model_strata_are_the_region_strata_on_the_zones_cropped_to_their_box(tmp_path):
+    t = Affine(30, 0, LATTICE.c + 300, 0, -30, LATTICE.f - 300)
+    region = Region(tmp_path)
+    zones = np.array([[1, 1, 2, 2], [0, 1, 2, 3], [0, 0, 3, 3]], dtype=np.uint16)
+    _tif(region.zones, zones, t, nodata=0)
+    _tif(region.strata, np.array([[1, 3, 4, 5], [3, 4, 1, 2], [5, 5, 3, 4]], dtype=np.uint8), t, nodata=0)
+    out = tmp_path / "m" / "treemap_strata.tif"
+    ri.write_model_strata(region, [2, 3], out)
+    with rasterio.open(out) as src:
+        assert src.transform == t * Affine.translation(2, 0)
+        assert src.read(1).tolist() == [[4, 5], [1, 2], [3, 4]]
+    ri.write_model_strata(region, [1], out)
+    with rasterio.open(out) as src:
+        assert src.read(1).tolist() == [[1, 3], [0, 4]]
+
+
+def test_zone_scores_merge_each_zones_model_scores_onto_the_region_grid(tmp_path):
+    t = Affine(30, 0, LATTICE.c + 300, 0, -30, LATTICE.f - 300)
+    region = Region(tmp_path)
+    _tif(region.zones, np.array([[1, 2, 5, 0]], dtype=np.uint16), t, nodata=0)
+    _tif(region.scored, np.full((2, 1, 4), 9, dtype=np.uint16), t)                  # region model
+    _tif(region.model_dir("75a") / "hole_prob_similarity.tif", np.full((2, 1, 1), 1, dtype=np.uint16), t)
+    _tif(region.model_dir("l3_75") / "hole_prob_similarity.tif",
+         np.full((2, 1, 2), 2, dtype=np.uint16), t)                                 # zones 1-2's box
+    table = _zone_table().iloc[[0, 1, 4]]
+    ri.merge_zone_scores(region, table, band_rows=1)
+    with rasterio.open(region.zone_scored) as src:
+        assert src.read().tolist() == [[[1, 2, 9, 0]], [[1, 2, 9, 0]]]

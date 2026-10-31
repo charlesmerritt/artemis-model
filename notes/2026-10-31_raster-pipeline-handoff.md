@@ -41,13 +41,13 @@ TreeMap holes before and after. Code that does not serve that single pipeline is
 
 ## Next
 
-1. **Zone model chain** (`region_inputs model --zones`): per distinct `model` in `zones.csv`,
-   `models/<m>/treemap_strata.tif` = region strata masked to the fit extent (the L4 zone, or the
-   whole L3 parent in the state) and cropped to its box; score only the zones that use the model
-   (an L3 parent must not rescore its unfolded zones: L3 75 is most of FL). `sample_hole_points`
-   resolves LANDFIRE through `/mnt/d` or `data/r2_cache`, not `--data-root`: fix first. Then
-   embed, classify, score (Earth Engine, background, resumable), and merge each pixel's zone
-   model scores into `hole_prob_similarity_zones.tif`.
+1. **Zone model chain** (done in code): `region_inputs model --hole-model zones` runs each
+   model in `models/<m>/` (fit strata; `score_strata.tif` for an L3 parent: only its folded
+   zones), skips any step whose output exists, then merges `hole_prob_similarity_zones.tif`.
+   The sampler takes `--landfire`. Started on FL 2026-10-31 19:05 (log `regions/fl/models.log`):
+   65f done in 21 min (13 tiles, ~85 s each; similarity threshold 0.906 vs the region's 0.907).
+   Sequential, so expect several hours; rerun the same command to resume after a failure. If it
+   is too slow, run models concurrently (one thread per model's `run_chain`, then the merge).
 2. **Statewide Obata** as in session 1's design: WRS-2 path/rows over FL, geepipe on
    `perseus-gee`, `lastDist` on the TreeMap lattice, mosaic (latest year wins) as the region's
    `obata.tif`; `--obata-tif` could then default to it.

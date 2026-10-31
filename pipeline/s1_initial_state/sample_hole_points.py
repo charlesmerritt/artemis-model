@@ -100,8 +100,24 @@ def draw_points(interior: np.ndarray, labels: np.ndarray, n: int, rng: np.random
     return np.column_stack([rows[pick], cols[pick]])
 
 
-def evt2022_lifeform(shape, bounds, transform) -> np.ndarray:
-    """LF2022 EVT lifeform per pixel, for picking hard negatives."""
+def evt2022_lifeform(shape, bounds, transform, landfire: Path | None = None) -> np.ndarray:
+    """LF2022 EVT lifeform per pixel, for picking hard negatives.
+
+    With ``landfire`` (a data root's ``landfire/``) the EVT is read from there on the strata's
+    own lattice; without it, from the drive or the repository's R2 cache.
+    """
+    if landfire is not None:
+        from pipeline.s1_initial_state.county_improvement import Grid, Inputs, read_on_grid
+
+        tif, csv = Inputs(landfire=landfire).evt(2022)
+        with rasterio.open(tif) as src:
+            nodata = src.nodata
+        values = read_on_grid(tif, Grid(transform, tuple(shape)), fill=nodata).astype(np.int64)
+        legend = pd.read_csv(csv)
+        legend = legend[legend["VALUE"] >= 0]
+        lookup = np.full(max(int(values.max()), int(legend["VALUE"].max())) + 1, "NA", dtype=object)
+        lookup[legend["VALUE"].to_numpy()] = legend["EVT_LF"].to_numpy()
+        return lookup[np.clip(values, 0, None)]
     from pipeline.s1_initial_state.stratify_treemap_holes import read_evt_window
 
     # evt_paths resolves through data_access.ensure_local, so this works with
@@ -110,12 +126,13 @@ def evt2022_lifeform(shape, bounds, transform) -> np.ndarray:
     return lifeforms
 
 
-def build_table(strata_tif: Path, per_role: int, min_acres: float, seed: int) -> pd.DataFrame:
+def build_table(strata_tif: Path, per_role: int, min_acres: float, seed: int,
+                landfire: Path | None = None) -> pd.DataFrame:
     with rasterio.open(strata_tif) as src:
         strata = src.read(1)
         transform, crs, bounds = src.transform, src.crs, src.bounds
 
-    lifeform = evt2022_lifeform(strata.shape, bounds, transform)
+    lifeform = evt2022_lifeform(strata.shape, bounds, transform, landfire)
     roles = role_masks(strata, np.isin(lifeform, CONFUSER_LIFEFORMS))
 
     rng = np.random.default_rng(seed)
@@ -162,9 +179,11 @@ def main() -> None:
     parser.add_argument("--min-acres", type=float, default=5.0, help="minimum mapping unit")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
+    parser.add_argument("--landfire", type=Path, default=None,
+                        help="a data root's landfire/ (default: the drive or the R2 cache)")
     args = parser.parse_args()
 
-    table = build_table(args.strata_tif, args.per_role, args.min_acres, args.seed)
+    table = build_table(args.strata_tif, args.per_role, args.min_acres, args.seed, args.landfire)
     print("\n" + table.groupby(["role", "stratum"]).size().to_string())
     print(f"\nspatial blocks: {table.block.nunique()}")
 

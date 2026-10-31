@@ -23,6 +23,12 @@ Each zone gets its own hole model unless a role falls short of ``--per-role`` po
 parent inside the state, or into the region's model when the parent is short too. The
 ``model`` column names the model folder under ``models/``.
 
+``model --hole-model zones`` fits one model per distinct ``zones.csv`` model
+(:func:`zone_models`): on the zone's strata, or a Level III parent's on the whole parent in the
+state, scored only over the zones folded into it. Each model's chain runs in ``models/<model>/``;
+``hole_prob_similarity_zones.tif`` then takes each pixel's score from its zone's model
+(:func:`merge_zone_scores`), the region's own scores for a zone folded to ``region``.
+
 ``model`` refits the AlphaEarth hole model on the state and scores it (Earth Engine;
 ``earthengine authenticate`` first): sample points from the strata, embed them, fit Stage A
 and Stage B (:mod:`classify_holes`), then score every S3/S4 tile of the grid
@@ -42,6 +48,7 @@ import sys
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
@@ -59,6 +66,7 @@ from pipeline.s1_initial_state.county_improvement import (
     Grid,
     Inputs,
     REGION_MODEL,
+    HoleModel,
     Lattice,
     Region,
     county_grid,
@@ -82,6 +90,8 @@ OWNERSHIP_CONUS = "RDS-2025-0045/Data/US_forest_ownership.tif"   # Harris/NWOS 2
 ECOREGIONS_L4 = "us_eco_l4/us_eco_l4_no_st.shp"                  # EPA Level IV, under the root
 PER_ROLE = 1500            # sample_hole_points' default points per role
 SAMPLE_MIN_ACRES = 5.0     # and its minimum mapping unit
+L3_PREFIX = "l3_"          # a Level III parent model's name: l3_<US_L3CODE>
+SCORED_TIF = "hole_prob_similarity.tif"
 
 
 class ModelScope(StrEnum):
@@ -235,7 +245,7 @@ def fold_zones(zones: pd.DataFrame, l3_supply: Mapping[str, Mapping[str, int]],
             models.append(row.l4_code)
         elif fits(l3_supply.get(row.l3_code, {})):
             scopes.append(ModelScope.L3)
-            models.append(f"l3_{row.l3_code}")
+            models.append(f"{L3_PREFIX}{row.l3_code}")
         else:
             scopes.append(ModelScope.REGION)
             models.append(REGION_MODEL)
@@ -342,21 +352,112 @@ def prepare_zones(state: str, region: Region, inputs: Inputs, ecoregions: Path,
     return table
 
 
-def model_commands(region: Region) -> list[list[str]]:
-    """The hole-model refit on ``region``: sample, embed, fit, score."""
+@dataclass(frozen=True)
+class ZoneModel:
+    fit: list[int]     # the zones whose strata it is fitted on
+    score: list[int]   # the zones it scores
+
+
+def zone_models(table: pd.DataFrame) -> dict[str, ZoneModel]:
+    """Each model ``zones.csv`` names, but the region's: a zone's own fits and scores that
+    zone; a Level III parent fits on all its zones and scores only those folded into it."""
+    models = {}
+    for model in dict.fromkeys(table["model"]):
+        if model == REGION_MODEL:
+            continue
+        score = table.loc[table["model"] == model, "zone_id"].astype(int).tolist()
+        fit = (table.loc[table["l3_code"].astype(str) == model.removeprefix(L3_PREFIX), "zone_id"]
+               .astype(int).tolist() if model.startswith(L3_PREFIX) else score)
+        models[model] = ZoneModel(fit, score)
+    return models
+
+
+def write_model_strata(region: Region, ids: Sequence[int], out: Path) -> None:
+    """The region's strata on zones ``ids`` (0 elsewhere), cropped to their bounding box."""
+    with rasterio.open(region.zones) as src:
+        transform = src.transform
+        mask = np.isin(src.read(1), ids)
+    rows, cols = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+    r0, r1, c0, c1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+    with rasterio.open(region.strata) as src:
+        strata = src.read(1, window=Window(c0, r0, c1 - c0, r1 - r0))
+    strata[~mask[r0:r1, c0:c1]] = 0
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with rasterio.open(out, "w", driver="GTiff", height=r1 - r0, width=c1 - c0, count=1,
+                       dtype="uint8", crs=project_crs(), transform=transform * Affine.translation(c0, r0),
+                       nodata=0, compress="deflate", tiled=True, blockxsize=512, blockysize=512,
+                       BIGTIFF="IF_SAFER") as dst:
+        dst.write(strata, 1)
+
+
+def merge_zone_scores(region: Region, table: pd.DataFrame, band_rows: int = BAND_ROWS) -> None:
+    """``hole_prob_similarity_zones.tif``: each pixel's two score bands from its zone's model."""
+    sources = {REGION_MODEL: region.scored,
+               **{m: region.model_dir(m) / SCORED_TIF for m in zone_models(table)}}
+    zone_model = dict(zip(table["zone_id"].astype(int), table["model"]))
+    with rasterio.open(region.zones) as src:
+        transform, height, width = src.transform, src.height, src.width
+    profile = dict(driver="GTiff", height=height, width=width, count=2, dtype="uint16",
+                   crs=project_crs(), transform=transform, compress="deflate", tiled=True,
+                   blockxsize=512, blockysize=512, BIGTIFF="IF_SAFER")
+    with rasterio.open(region.zones) as zsrc, rasterio.open(region.zone_scored, "w", **profile) as dst:
+        for row0 in range(0, height, band_rows):
+            rows = min(band_rows, height - row0)
+            window = Window(0, row0, width, rows)
+            band = Grid(transform * Affine.translation(0, row0), (rows, width))
+            zones = zsrc.read(1, window=window)
+            out = np.zeros((2, rows, width), dtype=np.uint16)
+            for model, path in sources.items():
+                here = np.isin(zones, [z for z, m in zone_model.items() if m == model])
+                if here.any():
+                    out[:, here] = read_on_grid(path, band, fill=0, indexes=[1, 2])[:, here]
+            dst.write(out, window=window)
+
+
+def model_commands(region: Region, landfire: Path | None = None,
+                   score_strata: Path | None = None) -> list[list[str]]:
+    """The hole-model refit on ``region``: sample, embed, fit, score. ``landfire`` is the data
+    root's, for the sampler; ``score_strata`` (default the fit strata) is what gets scored."""
     def module(name: str) -> list[str]:
         return [sys.executable, "-m", f"pipeline.s1_initial_state.{name}"]
 
     return [
         [*module("sample_hole_points"), "--strata-tif", str(region.strata),
-         "--out-dir", str(region.dir)],
+         "--out-dir", str(region.dir), *(["--landfire", str(landfire)] if landfire else [])],
         [*module("embed_holes"), "sample", "--points-csv", str(region.sample_points),
          "--out-csv", str(region.embeddings)],
         [*module("classify_holes"), "--embeddings", str(region.embeddings),
          "--out-dir", str(region.dir)],
         [*module("score_holes_statewide"), "--model-json", str(region.model),
-         "--strata-tif", str(region.strata), "--out-tif", str(region.scored)],
+         "--strata-tif", str(score_strata or region.strata), "--out-tif", str(region.scored)],
     ]
+
+
+def run_chain(region: Region, commands: list[list[str]]) -> None:
+    """Each refit step whose output the folder does not hold yet, in order."""
+    outputs = (region.sample_points, region.embeddings, region.model, region.scored)
+    for command, output in zip(commands, outputs, strict=True):
+        if output.exists():
+            continue
+        print(" ".join(command), flush=True)
+        subprocess.run(command, check=True)
+
+
+def fit_zone_models(region: Region, landfire: Path) -> None:
+    """``model --hole-model zones``: every zone model's chain, then the merged scores."""
+    table = pd.read_csv(region.zone_table, dtype={"l4_code": str, "l3_code": str, "model": str})
+    for name, zm in zone_models(table).items():
+        model = Region(region.model_dir(name))
+        if not model.strata.exists():
+            write_model_strata(region, zm.fit, model.strata)
+        score_strata = model.strata
+        if zm.score != zm.fit:
+            score_strata = model.dir / "score_strata.tif"
+            if not score_strata.exists():
+                write_model_strata(region, zm.score, score_strata)
+        print(f"== {name}: fit on zones {zm.fit}, score zones {zm.score}", flush=True)
+        run_chain(model, model_commands(model, landfire, score_strata))
+    merge_zone_scores(region, table)
 
 
 def prepare_grid(state: str, region: Region, inputs: Inputs, tiles_dir: Path,
@@ -395,6 +496,9 @@ def main() -> None:
                         help="GFC tiles, downloaded here when missing (default: <region-dir>/gfc)")
     parser.add_argument("--data-root", type=Path, default=DATA_ROOT,
                         help="TreeMap, LANDFIRE, counties, RDS-2025-0045 and us_eco_l4 under it")
+    parser.add_argument("--hole-model", type=HoleModel, default=HoleModel.REGION,
+                        choices=list(HoleModel),
+                        help="model: one for the region, or one per zone (run zones first)")
     parser.add_argument("--per-role", type=int, default=PER_ROLE,
                         help="zones: sample points every role needs for a zone's own model")
     args = parser.parse_args()
@@ -417,9 +521,13 @@ def main() -> None:
                               args.data_root / ECOREGIONS_L4, args.per_role)
         print(table.drop(columns=["l4_name", "l3_name"]).to_string(index=False))
         return
-    for command in model_commands(region):
-        print(" ".join(command), flush=True)
-        subprocess.run(command, check=True)
+    landfire = args.data_root / "landfire"
+    if args.hole_model is HoleModel.ZONES:
+        if not region.zone_table.exists():
+            parser.error(f"{region.zone_table} is missing: run zones first")
+        fit_zone_models(region, landfire)
+    else:
+        run_chain(region, model_commands(region, landfire))
 
 
 if __name__ == "__main__":
