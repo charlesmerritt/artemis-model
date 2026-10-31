@@ -579,11 +579,12 @@ DETECTORS = ["--obata-tif", "o.tif", "--region-dir", "region"]
 def test_the_cli_runs_v4_unless_told_otherwise():
     from pipeline.s1_initial_state.county_improvement import parse_args
 
-    assert parse_args(DETECTORS).recipe is Recipe.V4
-    assert parse_args([*DETECTORS, "--recipe", "v1"]).recipe is Recipe.V1
+    assert parse_args(DETECTORS).recipes == [Recipe.V4]
+    assert parse_args([*DETECTORS, "--recipe", "v1"]).recipes == [Recipe.V1]
+    assert parse_args([*DETECTORS, "--recipe", "v1", "v4"]).recipes == [Recipe.V1, Recipe.V4]
 
 
-@pytest.mark.parametrize("flag", ["--rule", "--evt-gate", "--disturbance-window"])
+@pytest.mark.parametrize("flag", ["--rule", "--evt-gate", "--disturbance-window", "--min-acres"])
 def test_the_cli_has_no_flag_that_overrides_part_of_a_recipe(flag):
     from pipeline.s1_initial_state.county_improvement import parse_args
 
@@ -794,3 +795,190 @@ def test_the_cli_reads_the_shared_sources_from_the_data_root():
 
     assert parse_args(DETECTORS).data_root == DATA_ROOT
     assert parse_args([*DETECTORS, "--data-root", "/mirror"]).data_root == Path("/mirror")
+
+
+@pytest.mark.parametrize("recipe", [Recipe.V1, Recipe.V2, Recipe.V3, Recipe.V4])
+def test_the_published_recipes_drop_accepted_patches_under_5_acres(recipe):
+    assert recipe.min_acres == 5.0
+
+
+def test_each_recipe_runs_in_its_own_folder_under_the_out_root():
+    from pipeline.s1_initial_state.county_improvement import recipe_root
+
+    assert recipe_root(Path("/runs"), Recipe.V4) == Path("/runs/v4")
+    assert recipe_root(Path("/runs"), Recipe.V1) == Path("/runs/v1")
+
+
+# ── holes before and after ──────────────────────────────────────────────────────────────
+
+
+def test_holes_before_are_every_hole_and_after_only_the_ones_left_unmapped():
+    from pipeline.s1_initial_state.county_improvement import hole_masks
+
+    prov = np.array([[TP.WATER, TP.PUBLISHED, TP.ADDED_BACK, TP.UNMAPPED_LAND,
+                      TP.ADDED_BACK_YOUNG, OUTSIDE]], dtype=np.uint8)
+    before, after = hole_masks(prov)
+    assert before.tolist() == [[False, False, True, True, True, False]]
+    assert after.tolist() == [[False, False, False, True, False, False]]
+
+
+def test_the_hole_count_is_by_county_zone_stratum_and_recipe():
+    from pipeline.s1_initial_state.county_improvement import hole_pixels
+
+    u8 = lambda rows: np.array(rows, dtype=np.uint8)  # noqa: E731
+    provenance = {Recipe.V1: u8([[2, 2, 4, 3, 1, 3]]),
+                  Recipe.V4: u8([[3, 2, 4, 3, 1, 3]])}
+    strata = u8([[3, 3, 1, 3, 0, 4]])
+    county = np.array([[1, 1, 1, 2, 2, 2]], dtype=np.uint16)
+    zone = np.array([[7, 7, 7, 7, 7, 9]], dtype=np.uint16)
+    table = hole_pixels(provenance, strata, county, zone).set_index(
+        ["county", "zone", "stratum", "recipe"]).sort_index()
+    assert table.loc[(1, 7, 3, "v1")].tolist() == [2, 2, 0]   # before, added, remaining
+    assert table.loc[(1, 7, 3, "v4")].tolist() == [2, 1, 1]
+    assert table.loc[(1, 7, 1, "v4")].tolist() == [1, 1, 0]
+    assert table.loc[(2, 7, 3, "v4")].tolist() == [1, 0, 1]
+    assert table.loc[(2, 9, 4, "v1")].tolist() == [1, 0, 1]
+    assert len(table) == 8                               # no row for the published pixel
+    assert list(table.columns) == ["before_px", "added_px", "remaining_px"]
+
+
+def test_recipes_that_disagree_on_the_holes_before_are_refused():
+    from pipeline.s1_initial_state.county_improvement import hole_pixels
+
+    zeros = np.zeros((1, 2), dtype=np.uint16)
+    with pytest.raises(ValueError, match="holes"):
+        hole_pixels({Recipe.V1: np.array([[3, 1]], dtype=np.uint8),
+                     Recipe.V4: np.array([[3, 3]], dtype=np.uint8)},
+                    np.zeros((1, 2), dtype=np.uint8), zeros, zeros)
+
+
+def test_the_hole_table_sums_bands_into_acres_and_names_counties_and_zones():
+    from pipeline.s1_initial_state.county_improvement import hole_table
+
+    band = pd.DataFrame({"county": [1, 1, 2], "zone": [7, 7, 0], "stratum": [3, 3, 4],
+                         "recipe": ["v4", "v4", "v4"], "before_px": [10, 5, 4],
+                         "added_px": [6, 1, 0], "remaining_px": [4, 4, 4]})
+    table = hole_table([band], ["12001", "12003"], {7: "75a"})
+    assert table.to_dict("records") == [
+        {"county_fips": "12001", "zone": "75a", "stratum": "S3", "recipe": "v4",
+         "before_acres": round(15 * PX, 4), "added_acres": round(7 * PX, 4),
+         "remaining_acres": round(8 * PX, 4)},
+        {"county_fips": "12003", "zone": "none", "stratum": "S4", "recipe": "v4",
+         "before_acres": round(4 * PX, 4), "added_acres": 0.0,
+         "remaining_acres": round(4 * PX, 4)}]
+
+
+def _mosaic(path, values, transform, nodata=OUTSIDE):
+    profile = dict(driver="GTiff", height=values.shape[0], width=values.shape[1], count=1,
+                   crs="EPSG:5070", transform=transform, dtype=values.dtype, nodata=nodata)
+    with rasterio.open(path, "w", **profile) as dst:
+        dst.write(values, 1)
+
+
+def test_compare_writes_holes_before_and_after_and_the_table(tmp_path):
+    import geopandas as gpd
+    import json
+    from shapely.geometry import box
+
+    from pipeline.s1_initial_state.county_improvement import compare_runs
+
+    t = Affine(30, 0, 0, 0, -30, 120)
+    runs = {}
+    for recipe, row in ((Recipe.V1, [2, 2, 4, 3]), (Recipe.V4, [3, 2, 4, 3])):
+        run = tmp_path / str(recipe) / "aoi_2county"
+        run.mkdir(parents=True)
+        _mosaic(run / "treemap2022_provenance.tif", np.array([row] * 4, dtype=np.uint8), t)
+        _mosaic(run / "bookend_strata.tif", np.array([[3, 3, 1, 3]] * 4, dtype=np.uint8), t)
+        runs[recipe] = run
+    counties = tmp_path / "counties.gpkg"
+    gpd.GeoDataFrame({"ADMIN_FIPS": ["12001", "12003"]},
+                     geometry=[box(0, 0, 60, 120), box(60, 0, 120, 120)],
+                     crs="EPSG:5070").to_file(counties)
+    out = tmp_path / "compare"
+    total = compare_runs(runs, counties, ["12001", "12003"], out, zones=None, band_rows=3)
+
+    with rasterio.open(out / "holes_before.tif") as src:
+        assert src.read(1).tolist() == [[1, 1, 1, 1]] * 4
+    with rasterio.open(out / "holes_after_v4.tif") as src:
+        assert src.read(1).tolist() == [[1, 0, 0, 1]] * 4
+    table = pd.read_csv(out / "holes_by_county_zone_stratum.csv", dtype={"county_fips": str})
+    v4 = table[(table["recipe"] == "v4") & (table["county_fips"] == "12001")]
+    assert v4["before_acres"].sum() == pytest.approx(8 * PX, abs=1e-3)
+    assert v4["remaining_acres"].sum() == pytest.approx(4 * PX, abs=1e-3)
+    assert total["v1"]["remaining_acres"] == round(4 * PX, 1)
+    assert total["v4"] == {"before_acres": round(16 * PX, 1), "added_acres": round(8 * PX, 1),
+                           "remaining_acres": round(8 * PX, 1)}
+    assert json.loads((out / "holes_summary.json").read_text())["recipes"] == total
+
+
+def test_compare_refuses_runs_on_different_grids(tmp_path):
+    from pipeline.s1_initial_state.county_improvement import compare_runs
+
+    for recipe, x in ((Recipe.V1, 0), (Recipe.V4, 30)):
+        run = tmp_path / str(recipe)
+        run.mkdir()
+        _mosaic(run / "treemap2022_provenance.tif", np.full((2, 2), 3, dtype=np.uint8),
+                Affine(30, 0, x, 0, -30, 60))
+    with pytest.raises(ValueError, match="grid"):
+        compare_runs({r: tmp_path / str(r) for r in (Recipe.V1, Recipe.V4)}, tmp_path / "c.shp",
+                     ["12001"], tmp_path / "out", zones=None)
+
+
+def test_the_compare_stage_is_part_of_a_full_run():
+    from pipeline.s1_initial_state.county_improvement import Stage
+
+    assert Stage("compare") is Stage.COMPARE
+
+
+def test_a_region_names_its_zones_by_level_iv_code(tmp_path):
+    from pipeline.s1_initial_state.county_improvement import Region
+
+    region = Region(tmp_path)
+    assert region.zone_labels() == {}
+    pd.DataFrame({"zone_id": [1, 2], "l4_code": ["75a", "65p"]}).to_csv(region.zone_table, index=False)
+    assert region.zone_labels() == {1: "75a", 2: "65p"}
+    assert region.zones == tmp_path / "zones.tif"
+
+
+def test_v5_is_v4_with_no_minimum_patch_area_and_a_hole_model_per_zone():
+    from pipeline.s1_initial_state.county_improvement import HoleModel
+
+    assert (Recipe.V5.rule, Recipe.V5.evt_gate, Recipe.V5.window) == (
+        Recipe.V4.rule, Recipe.V4.evt_gate, Recipe.V4.window)
+    assert Recipe.V5.min_acres == 0.0
+    assert Recipe.V5.hole_model is HoleModel.ZONES
+    assert {r.hole_model for r in (Recipe.V1, Recipe.V2, Recipe.V3, Recipe.V4)} == {HoleModel.REGION}
+
+
+def test_a_zoned_recipe_refuses_inputs_without_the_zones():
+    from dataclasses import replace
+
+    region = Inputs.for_region(Path("/r/fl"), obata=Path("o.tif"))
+    assert (region.zones, region.zone_table, region.zone_scored) == (
+        Path("/r/fl/zones.tif"), Path("/r/fl/zones.csv"),
+        Path("/r/fl/hole_prob_similarity_zones.tif"))   # never the region model's scores
+    Recipe.V5.require(region)
+    Recipe.V4.require(replace(region, zones=None, zone_table=None))
+    with pytest.raises(ValueError, match="zones"):
+        Recipe.V5.require(replace(region, zones=None))
+    with pytest.raises(ValueError, match="zone_scored"):
+        Recipe.V5.require(replace(region, zone_scored=None))
+
+
+def test_each_zone_takes_the_thresholds_of_the_model_it_was_folded_into(tmp_path):
+    import json
+
+    from pipeline.s1_initial_state.county_improvement import zone_gates
+
+    def model(path, sim, dec):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"similarity_threshold": sim, "decision_threshold": dec}))
+
+    model(tmp_path / "hole_model.json", 0.7, 0.5)
+    model(tmp_path / "models/75d/hole_model.json", 0.9, 0.4)
+    model(tmp_path / "models/l3_75/hole_model.json", 0.8, 0.6)
+    pd.DataFrame({"zone_id": [1, 2, 3], "model": ["75d", "l3_75", "region"]}).to_csv(
+        tmp_path / "zones.csv", index=False)
+    gates = zone_gates(tmp_path / "zones.csv", tmp_path / "hole_model.json")
+    assert {z: (g.similarity_threshold, g.decision_threshold) for z, g in gates.items()} == {
+        1: (0.9, 0.4), 2: (0.8, 0.6), 3: (0.7, 0.5)}

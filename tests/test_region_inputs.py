@@ -156,3 +156,93 @@ def test_the_model_refit_runs_sampling_embedding_fitting_and_scoring_on_the_regi
     assert score[3:] == ["--model-json", "/in/me/hole_model.json",
                          "--strata-tif", "/in/me/treemap_strata.tif",
                          "--out-tif", "/in/me/hole_prob_similarity.tif"]
+
+
+# ── zones: one hole model per EPA Level IV ecoregion ────────────────────────────────────
+
+
+def _supply(rows):
+    return pd.DataFrame(rows, columns=["l4_code", "l3_code", *ri.ROLES])
+
+
+def test_a_zone_with_enough_points_for_every_role_keeps_its_own_model():
+    zones = _supply([["75d", "75", 9000, 9000, 9000], ["75j", "75", 1500, 2000, 1500]])
+    folded = ri.fold_zones(zones, l3_supply={}, per_role=1500)
+    assert folded["model_scope"].tolist() == [ri.ModelScope.L4, ri.ModelScope.L4]
+    assert folded["model"].tolist() == ["75d", "75j"]
+
+
+def test_a_zone_short_on_any_role_folds_into_its_level_iii_parent():
+    zones = _supply([["75d", "75", 9000, 9000, 9000], ["75k", "75", 9000, 1499, 9000]])
+    folded = ri.fold_zones(zones, l3_supply={"75": dict.fromkeys(ri.ROLES, 50_000)}, per_role=1500)
+    assert folded.loc[1, "model_scope"] is ri.ModelScope.L3
+    assert folded.loc[1, "model"] == "l3_75"
+    assert folded.loc[0, "model"] == "75d"
+
+
+def test_a_zone_whose_parent_is_short_too_falls_back_to_the_region_model():
+    zones = _supply([["65p", "65", 10, 10, 10]])
+    folded = ri.fold_zones(zones, l3_supply={"65": dict.fromkeys(ri.ROLES, 1000)}, per_role=1500)
+    assert folded.loc[0, "model_scope"] is ri.ModelScope.REGION
+    assert folded.loc[0, "model"] == "region"
+
+
+def test_role_supply_counts_interior_pixels_of_patches_past_the_minimum_area():
+    strata = np.zeros((9, 9), dtype=np.uint8)
+    strata[1:8, 1:8] = 1        # a 7x7 S1 block: 49 px, 10.9 ac; 25 px survive erosion
+    strata[0, 8] = 3            # a one-pixel S3 speck: under 5 ac
+    confuser = np.ones(strata.shape, dtype=bool)
+    supply = ri.role_supply(strata, confuser, min_acres=5.0)
+    assert supply == {"anchor_clearcut": 25, "anchor_nonforest": 0, "apply": 0}
+
+
+def test_zones_are_level_iv_ecoregions_inside_the_state_numbered_by_code(tmp_path):
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    t = Affine(PIXEL, 0, 0, 0, -PIXEL, 4 * PIXEL)
+    eco = gpd.GeoDataFrame({"US_L4CODE": ["75j", "75d", "65p"], "US_L4NAME": ["J", "D", "P"],
+                            "US_L3CODE": ["75", "75", "65"], "US_L3NAME": ["SCP", "SCP", "SEP"]},
+                           geometry=[box(0, 0, 60, 120), box(60, 0, 120, 120),
+                                     box(1000, 1000, 2000, 2000)], crs="EPSG:5070")
+    state = [box(0, 0, 120, 90)]       # the top row is outside the state
+    zones = ri.zone_ids(eco, state)
+    assert zones[["zone_id", "l4_code"]].values.tolist() == [[1, "75d"], [2, "75j"]]
+    raster = ri.rasterize_zones(zones, state, Grid(t, (4, 4)))
+    assert raster.tolist() == [[0, 0, 0, 0], [2, 2, 1, 1], [2, 2, 1, 1], [2, 2, 1, 1]]
+
+
+def test_prepare_zones_writes_the_zone_raster_and_a_table_with_supply_and_models(tmp_path):
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    t = Affine(30, 0, LATTICE.c + 300, 0, -30, LATTICE.f - 300)
+    x0, y0 = t.c, t.f - 30 * 40
+    _counties(tmp_path / "counties.shp", {"12001": ("FL", (x0, y0, x0 + 30 * 40, t.f))})
+    strata = np.zeros((40, 40), dtype=np.uint8)
+    strata[2:12, 2:12] = 1                   # S1 10x10 in the west zone: 64 interior px
+    strata[2:12, 22:32] = 3                  # S3 10x10 in the east zone
+    strata[20:30, 2:12] = 5                  # S5 on herb, west zone
+    _tif(tmp_path / "region/treemap_strata.tif", strata, t, nodata=0)
+    legend = pd.DataFrame({"VALUE": [100, 9823, 7292], "EVT_NAME": ["Pine", "Grass", "Open Water"],
+                           "EVT_LF": ["Tree", "Herb", "NA"]})
+    _landfire(tmp_path / "landfire", 2022, np.full((40, 40), 9823), legend, t)
+    gpd.GeoDataFrame({"US_L4CODE": ["75a", "75b"], "US_L4NAME": ["West", "East"],
+                      "US_L3CODE": ["75", "75"], "US_L3NAME": ["SCP", "SCP"]},
+                     geometry=[box(x0, y0, x0 + 600, t.f), box(x0 + 600, y0, x0 + 1200, t.f)],
+                     crs=5070).to_file(tmp_path / "eco.shp")
+    region = Region(tmp_path / "region")
+    inputs = Inputs(counties=tmp_path / "counties.shp", landfire=tmp_path / "landfire")
+    table = ri.prepare_zones("FL", region, inputs, tmp_path / "eco.shp", per_role=50, band_rows=7)
+
+    with rasterio.open(region.zones) as src:
+        zones = src.read(1)
+    assert zones[0, 0] == 1 and zones[0, 39] == 2
+    west, east = table.iloc[0], table.iloc[1]
+    assert (west.l4_code, west.S1_acres, west.anchor_clearcut, west.anchor_nonforest) == (
+        "75a", round(100 * 0.2224, 1), 64, 64)
+    # East has 64 apply px but no anchors, so it folds; the parent holds both zones' supply.
+    assert (east["anchor_clearcut"], east["apply"]) == (0, 64)
+    assert east.model_scope is ri.ModelScope.L3
+    assert east.model == "l3_75"
+    assert pd.read_csv(region.zone_table)["model"].tolist() == [west.model, "l3_75"]

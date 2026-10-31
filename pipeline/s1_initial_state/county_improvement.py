@@ -10,9 +10,11 @@ A region folder holds one state's prepared inputs (:class:`Region`, written by
 :mod:`pipeline.s1_initial_state.region_inputs`): its hole strata, Harris ownership and Hansen
 on the TreeMap grid, and the AlphaEarth hole model fitted on that region with its scores.
 The model is fitted per region; Florida's passes no Maine pixel. ``--recipe`` (default
-``v4``) names the whole decision: consensus rule, EVT gate and disturbance window
-(:class:`Recipe`). Counties already done under the recipe are skipped, so a run resumes;
-``run_log.jsonl`` under ``--out-root`` records each county's time, peak memory or traceback.
+``v4``) names the whole decision: consensus rule, EVT gate, disturbance window and minimum
+patch area (:class:`Recipe`). Each recipe runs in its own folder, ``<out-root>/<recipe>/``;
+``--recipe v4 v5`` runs both. Counties already done under the recipe are skipped, so a run
+resumes; ``run_log.jsonl`` in the recipe's folder records each county's time, peak memory or
+traceback. ``compare`` sets the recipes' holes before and after side by side.
 Deck: ``docs/improved-rasters-fl/presentation.html``.
 
 Per county:
@@ -30,7 +32,7 @@ Per county:
    they are pending.
 4. **Decision.** The recipe's EVT 2022 gate (:mod:`evt_gate`) limits every method's
    proposals to eligible LANDFIRE 2022 classes. Its ``ConsensusRule`` then combines them, and
-   the 5 ac minimum patch area applies. A gate with a patch veto (v4: quarries) then rejects
+   its minimum patch area applies (5 ac for v1-v4). A gate with a patch veto (v4: quarries) then rejects
    whole patches. Its disturbance window sets the years Obata and Hansen cuts must fall in.
    Obata covers Landsat p17/r39 only; elsewhere it proposes nothing, so v4 is bookends only.
 5. **Vegetation.** Each accepted patch takes the modal TreeMap plot (``TM_ID``) in the
@@ -42,7 +44,7 @@ Per county:
 6. **Ownership.** Improved-forest pixels NWOS does not carry as forest take the nearest
    known owner (:mod:`ownership_repair`).
 
-Outputs, one folder per county under ``<out-root>/counties/<fips>_<name>/``:
+Outputs, one folder per county under ``<out-root>/<recipe>/counties/<fips>_<name>/``:
 ``treemap2022_{published,improved,provenance}.tif``,
 ``nwos2022_{published,improved,provenance}.tif``, ``add_back_method_bits.tif`` (after the
 gate) and ``add_back_method_bits_raw.tif`` (before it), ``evt2022_add_back_eligible.tif``,
@@ -54,6 +56,11 @@ recipe and inputs, plus
 ``summary.json``, the live basal area and TPA the added-back acres carry with mature
 donors vs. as established, and any donor that establishes nothing. Its ``patches`` counts
 the stitched raster's added-back patches, so one crossing a county line counts once. ``check`` compares the mosaic with TreeMap and its summary.
+``compare`` writes, under ``<out-root>/compare/<stitch name>/``, ``holes_before.tif`` (1 where
+TreeMap left a hole: provenance 2, 3 or 4), ``holes_after_<recipe>.tif`` (1 where one is left:
+provenance 3), ``holes_by_county_zone_stratum.csv`` (before, added and remaining acres by
+county x zone x stratum x recipe; the zone is the region's ``zones.tif`` id, ``none`` without
+one) and ``holes_summary.json``.
 
 Dating and aging the add-back pixels (ADR 0003) is a second pass over a run folder:
 :mod:`pipeline.s1_initial_state.add_back_stand_age`, then
@@ -153,11 +160,19 @@ class DisturbanceWindow(StrEnum):
         return HANSEN_LOSSYEAR if self is DisturbanceWindow.PUBLISHED else (12, 22)
 
 
+class HoleModel(StrEnum):
+    """Which fitted AlphaEarth model gates a pixel's S3/S4 add-back."""
+    REGION = "region"   # the region's one model
+    ZONES = "zones"     # its zone's model (region_inputs zones; a short zone folded upward)
+
+
 @dataclass(frozen=True)
 class RecipeSettings:
     rule: ConsensusRule
     evt_gate: EvtGatePolicy
     window: DisturbanceWindow
+    min_acres: float   # accepted patches smaller than this are dropped
+    hole_model: HoleModel = HoleModel.REGION
 
 
 class Recipe(StrEnum):
@@ -166,6 +181,7 @@ class Recipe(StrEnum):
     V2 = "v2"   # v1 with EVT gate v2 (and developed)
     V3 = "v3"   # v1 with EVT gate v3 (and 7997 pasture)
     V4 = "v4"   # bookends, or Obata and Hansen together; gate v3 and the quarry veto; 2012-2022
+    V5 = "v5"   # v4 with no minimum patch area and a hole model per EPA Level IV zone
 
     @property
     def rule(self) -> ConsensusRule:
@@ -179,37 +195,54 @@ class Recipe(StrEnum):
     def window(self) -> DisturbanceWindow:
         return RECIPES[self].window
 
+    @property
+    def min_acres(self) -> float:
+        return RECIPES[self].min_acres
+
+    @property
+    def hole_model(self) -> HoleModel:
+        return RECIPES[self].hole_model
+
     def require(self, inputs: Inputs) -> None:
         """Raise unless ``inputs`` names every raster the recipe reads.
 
         Every recipe reads all three methods: a pending method would silently change the
         decision (``union`` without Obata) or fail deep in a county (``v4``'s rule).
         """
-        missing = [name for name in REQUIRED_INPUTS if getattr(inputs, name) is None]
+        needed = REQUIRED_INPUTS + (ZONE_INPUTS if self.hole_model is HoleModel.ZONES else ())
+        missing = [name for name in needed if getattr(inputs, name) is None]
         if missing:
             raise ValueError(f"recipe {self} needs {', '.join(missing)}: none given")
 
 
 RECIPES = {
     Recipe.V1: RecipeSettings(ConsensusRule.UNION, EvtGatePolicy.AGRICULTURE_V1,
-                              DisturbanceWindow.PUBLISHED),
+                              DisturbanceWindow.PUBLISHED, min_acres=5.0),
     Recipe.V2: RecipeSettings(ConsensusRule.UNION, EvtGatePolicy.AGRICULTURE_DEVELOPED_V2,
-                              DisturbanceWindow.PUBLISHED),
+                              DisturbanceWindow.PUBLISHED, min_acres=5.0),
     Recipe.V3: RecipeSettings(ConsensusRule.UNION, EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_V3,
-                              DisturbanceWindow.PUBLISHED),
+                              DisturbanceWindow.PUBLISHED, min_acres=5.0),
     Recipe.V4: RecipeSettings(ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN,
                               EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4,
-                              DisturbanceWindow.Y2012_2022),
+                              DisturbanceWindow.Y2012_2022, min_acres=5.0),
+    # LETO decides stand size; Maine's 5 ac dropped half the accepted add-back.
+    Recipe.V5: RecipeSettings(ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN,
+                              EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4,
+                              DisturbanceWindow.Y2012_2022, min_acres=0.0,
+                              hole_model=HoleModel.ZONES),
 }
 # The bookends' AlphaEarth scores and model, the ownership repaired alongside, the detectors.
 REQUIRED_INPUTS = ("scored", "model", "ownership", "obata", "hansen")
+ZONE_INPUTS = ("zones", "zone_table", "zone_scored")   # and each zone's model under models/
+REGION_MODEL = "region"                 # zones.csv's model name for the region's own model
 
 
 class Stage(StrEnum):
-    ALL = "all"            # run the counties not yet done, stitch, check
+    ALL = "all"            # run the counties not yet done, stitch, check, compare
     COUNTIES = "counties"  # run the counties not yet done
     STITCH = "stitch"      # stitch the county outputs already saved
     CHECK = "check"        # compare the stitched mosaic with TreeMap and its summary
+    COMPARE = "compare"    # the recipes' holes before and after, side by side
 
 
 class TreeMapProvenance(IntEnum):
@@ -271,6 +304,28 @@ class Region:
     def scored(self) -> Path:          # score_holes_statewide over the strata grid
         return self.dir / "hole_prob_similarity.tif"
 
+    @property
+    def zones(self) -> Path:           # zone id per pixel (0 none); each zone has its own hole model
+        return self.dir / "zones.tif"
+
+    @property
+    def zone_table(self) -> Path:      # zone_id -> l4_code and the zone whose model it uses
+        return self.dir / "zones.csv"
+
+    def zone_labels(self) -> dict[int, str]:
+        """Zone id -> its EPA Level IV code; empty when the region has no zones."""
+        if not self.zone_table.exists():
+            return {}
+        table = pd.read_csv(self.zone_table, dtype={"l4_code": str})
+        return dict(zip(table["zone_id"].astype(int), table["l4_code"]))
+
+    @property
+    def zone_scored(self) -> Path:     # each pixel scored by its zone's model (v4 reads ``scored``)
+        return self.dir / "hole_prob_similarity_zones.tif"
+
+    def model_dir(self, model: str) -> Path:   # a zone model's sample, fit and scores
+        return self.dir / "models" / model
+
     def missing_for_run(self) -> list[str]:
         """The files a county run reads that the folder does not have yet."""
         return sorted(p.name for p in (self.hansen, self.model, self.scored, self.ownership)
@@ -298,6 +353,9 @@ class Inputs:
     ownership: Path | None = None
     obata: Path | None = None    # geepipe lastDist (disturbance year) on the TreeMap grid
     hansen: Path | None = None   # band 1 lossyear, band 2 treecover2000, on the TreeMap grid
+    zones: Path | None = None        # Region.zones and Region.zone_table, for HoleModel.ZONES
+    zone_table: Path | None = None
+    zone_scored: Path | None = None
 
     @classmethod
     def at(cls, data_root: Path, **paths: Path | None) -> Inputs:
@@ -311,7 +369,8 @@ class Inputs:
         reads the Earth Engine export the releases read)."""
         region = Region(Path(region_dir))
         return cls(scored=region.scored, model=region.model, ownership=region.ownership,
-                   obata=obata, hansen=hansen or region.hansen, **paths)
+                   obata=obata, hansen=hansen or region.hansen, zones=region.zones,
+                   zone_table=region.zone_table, zone_scored=region.zone_scored, **paths)
 
     @property
     def vat(self) -> Path:
@@ -594,7 +653,7 @@ def hole_strata(tm_ids: np.ndarray, evt: Mapping[int, np.ndarray],
     return land, hole, strata
 
 
-def decide_on_grid(inputs: Inputs, grid: Grid, tm_nodata, *, recipe: Recipe, min_acres: float,
+def decide_on_grid(inputs: Inputs, grid: Grid, tm_nodata, *, recipe: Recipe,
                    stratum_modes: Mapping[int, EstablishmentMode], scope: OwnershipRepairScope,
                    reach: float) -> GridDecision:
     """Read every input onto ``grid`` and decide its holes."""
@@ -607,19 +666,34 @@ def decide_on_grid(inputs: Inputs, grid: Grid, tm_nodata, *, recipe: Recipe, min
         with rasterio.open(inputs.evt(year)[0]) as src:
             evt[year] = read_on_grid(inputs.evt(year)[0], grid, fill=src.nodata)
     land, hole, strata = hole_strata(tm_ids, evt, codes)
-    scored = read_on_grid(inputs.scored, grid, fill=0, indexes=[1, 2])
-    gate = GatedScores.from_model_json(inputs.model)
+    if recipe.hole_model is HoleModel.ZONES:
+        scored = read_on_grid(inputs.zone_scored, grid, fill=0, indexes=[1, 2])
+        gate = GatedScores.per_zone(read_on_grid(inputs.zones, grid, fill=0),
+                                    zone_gates(inputs.zone_table, inputs.model))
+    else:
+        scored = read_on_grid(inputs.scored, grid, fill=0, indexes=[1, 2])
+        gate = GatedScores.from_model_json(inputs.model)
     masks = _method_masks(inputs, grid, strata, hole, scored, gate, recipe.window)
     nwos = read_on_grid(inputs.ownership, grid, fill=NWOS_NODATA)
     eligible = eligibility(evt[2022], legends[2022], recipe.evt_gate)
-    r = improve_block(tm_ids, land, masks, strata, nwos, rule=recipe.rule, min_acres=min_acres,
+    r = improve_block(tm_ids, land, masks, strata, nwos, rule=recipe.rule, min_acres=recipe.min_acres,
                       stratum_modes=stratum_modes, scope=scope, reach=reach, eligible=eligible,
                       patch_veto=recipe.evt_gate.patch_veto(evt[2022]))
     return GridDecision(r, tm_ids, land, strata, nwos, evt[2022], legends[2022], eligible)
 
 
+def zone_gates(zone_table: Path, region_model: Path) -> dict[int, GatedScores]:
+    """Each zone's thresholds, from the model ``zones.csv`` assigns it: its own or its Level III
+    parent's under ``models/``, or the region's ``region_model``."""
+    region = Region(zone_table.parent)
+    table = pd.read_csv(zone_table, dtype={"model": str})
+    return {int(z): GatedScores.from_model_json(
+                region_model if m == REGION_MODEL else region.model_dir(m) / "hole_model.json")
+            for z, m in zip(table["zone_id"], table["model"])}
+
+
 def improve_county(fips: str, inputs: Inputs, out_root: Path = OUT_ROOT, *,
-                   recipe: Recipe = Recipe.V4, min_acres: float = 5.0,
+                   recipe: Recipe = Recipe.V4,
                    scope: OwnershipRepairScope = OwnershipRepairScope.ALL_FOREST,
                    reach: float = MAX_DISTANCE_PX,
                    stratum_modes: Mapping[int, EstablishmentMode] | None = None) -> dict:
@@ -632,7 +706,7 @@ def improve_county(fips: str, inputs: Inputs, out_root: Path = OUT_ROOT, *,
     pad = PAD_PX
     while True:
         grid = county_grid(geom.bounds, tm_transform, pad)
-        d = decide_on_grid(inputs, grid, tm_nodata, recipe=recipe, min_acres=min_acres,
+        d = decide_on_grid(inputs, grid, tm_nodata, recipe=recipe,
                            stratum_modes=stratum_modes, scope=scope, reach=reach)
         inside = features.rasterize([(geom, 1)], out_shape=grid.shape, transform=grid.transform,
                                     fill=0, dtype="uint8").astype(bool)
@@ -701,8 +775,8 @@ def improve_county(fips: str, inputs: Inputs, out_root: Path = OUT_ROOT, *,
     gate_rejections(county(d.evt2022, 0), county(rejected, False), d.legend2022).to_csv(
         out_dir / GATE_REJECTIONS_CSV, index=False)
 
-    summary = county_summary(fips, r, strata, land, crop, outside, recipe, min_acres, scope, reach,
-                             patches)
+    summary = county_summary(fips, r, strata, land, crop, outside, recipe, recipe.min_acres, scope,
+                             reach, patches)
     summary["pad_px"] = pad
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     return summary
@@ -974,6 +1048,139 @@ def run_manifest(total: dict, inputs: Inputs) -> dict:
             "inputs": {k: None if v is None else str(v) for k, v in vars(inputs).items()}}
 
 
+# ── holes before and after ──────────────────────────────────────────────────────────────
+
+PROVENANCE_TIF = "treemap2022_provenance.tif"
+STRATA_TIF = "bookend_strata.tif"
+HOLES_TABLE = "holes_by_county_zone_stratum.csv"
+HOLE_KEYS = ["county", "zone", "stratum", "recipe"]
+HOLE_COUNTS = ["before_px", "added_px", "remaining_px"]
+NO_ZONE = "none"
+BAND_ROWS = 2048
+
+
+def recipe_root(out_root: Path, recipe: Recipe) -> Path:
+    """The folder a recipe's counties and mosaic go in: recipes never share one."""
+    return out_root / str(recipe)
+
+
+def hole_masks(provenance: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The holes TreeMap left (provenance 2, 3 or 4) and those still left (3)."""
+    before = np.isin(provenance, (TreeMapProvenance.ADDED_BACK, TreeMapProvenance.UNMAPPED_LAND,
+                                  TreeMapProvenance.ADDED_BACK_YOUNG))
+    return before, provenance == TreeMapProvenance.UNMAPPED_LAND
+
+
+def hole_pixels(provenance: Mapping[Recipe, np.ndarray], strata: np.ndarray, county: np.ndarray,
+                zone: np.ndarray) -> pd.DataFrame:
+    """Hole pixels before, added back and remaining, by county, zone, stratum and recipe.
+
+    ``county`` and ``zone`` are integer ids per pixel (uint16). Every recipe must see the same
+    holes before: TreeMap and LANDFIRE 2022 decide them, not the recipe.
+    """
+    holes, frames = None, []
+    for recipe, prov in provenance.items():
+        before, after = hole_masks(prov)
+        if holes is None:
+            holes = before
+        elif not np.array_equal(before, holes):
+            raise ValueError(f"the recipes disagree on the holes before: {recipe} differs from "
+                             f"{next(iter(provenance))}")
+        key = ((county[before].astype(np.int64) << 24) | (zone[before].astype(np.int64) << 8)
+               | strata[before].astype(np.int64))
+        keys, inverse, before_px = np.unique(key, return_inverse=True, return_counts=True)
+        remaining_px = np.bincount(inverse, weights=after[before], minlength=len(keys)).astype(np.int64)
+        frames.append(pd.DataFrame({
+            "county": keys >> 24, "zone": (keys >> 8) & 0xFFFF, "stratum": keys & 0xFF,
+            "recipe": str(recipe), "before_px": before_px, "added_px": before_px - remaining_px,
+            "remaining_px": remaining_px}))
+    return pd.concat(frames, ignore_index=True)
+
+
+def hole_table(bands: list[pd.DataFrame], fips_list: list[str],
+               zone_labels: Mapping[int, str]) -> pd.DataFrame:
+    """Band counts summed into acres; county id ``i`` is ``fips_list[i - 1]``, zone 0 none."""
+    total = pd.concat(bands).groupby(HOLE_KEYS, sort=True)[HOLE_COUNTS].sum().reset_index()
+    names = np.array(["outside", *fips_list], dtype=object)
+    table = pd.DataFrame({
+        "county_fips": names[total["county"].to_numpy()],
+        "zone": [NO_ZONE if z == 0 else zone_labels.get(z, str(z)) for z in total["zone"]],
+        "stratum": "S" + total["stratum"].astype(str),
+        "recipe": total["recipe"]})
+    for count in HOLE_COUNTS:
+        table[count.replace("_px", "_acres")] = (total[count] * ACRES_PER_PIXEL).round(4)
+    return table
+
+
+def _county_ids(counties: Path, fips_list: list[str]):
+    """``(geometry, id)`` per county, id ``i + 1`` for ``fips_list[i]``, the first county last so
+    it wins a shared border pixel, as in the stitch."""
+    import geopandas as gpd
+
+    wanted = ", ".join(f"'{f}'" for f in fips_list)
+    rows = gpd.read_file(counties, where=f"ADMIN_FIPS IN ({wanted})").to_crs(5070)
+    geoms = rows.dissolve("ADMIN_FIPS").geometry
+    return [(geoms[f], i) for i, f in reversed(list(enumerate(fips_list, 1))) if f in geoms.index]
+
+
+def compare_runs(runs: Mapping[Recipe, Path], counties: Path, fips_list: list[str], out_dir: Path,
+                 *, zones: Path | None, zone_labels: Mapping[int, str] | None = None,
+                 band_rows: int = BAND_ROWS) -> dict:
+    """Holes before and after each recipe's stitched run, as rasters and a table (module doc).
+
+    The runs must share one grid: the same counties stitched. Returns the acres per recipe.
+    """
+    grids = {}
+    for recipe, run in runs.items():
+        with rasterio.open(run / PROVENANCE_TIF) as src:
+            grids[str(recipe)] = (tuple(src.transform)[:6], src.shape)
+    if len(set(grids.values())) > 1:
+        raise ValueError(f"the runs are not on one grid: {grids}")
+    (transform, (height, width)), = set(grids.values())
+    transform = Affine(*transform)
+    county_shapes = _county_ids(counties, fips_list)
+    first = next(iter(runs))
+    before = np.full((height, width), OUTSIDE, dtype=np.uint8)
+    after = {r: np.full((height, width), OUTSIDE, dtype=np.uint8) for r in runs}
+    bands = []
+    for row0 in range(0, height, band_rows):
+        rows = min(band_rows, height - row0)
+        window = Window(0, row0, width, rows)
+        band = Grid(transform * Affine.translation(0, row0), (rows, width))
+        prov = {}
+        for recipe, run in runs.items():
+            with rasterio.open(run / PROVENANCE_TIF) as src:
+                prov[recipe] = src.read(1, window=window)
+        with rasterio.open(runs[first] / STRATA_TIF) as src:
+            strata = src.read(1, window=window)
+        county = features.rasterize(county_shapes, out_shape=band.shape, transform=band.transform,
+                                    fill=0, dtype="uint16")
+        zone = (np.zeros(band.shape, dtype=np.uint16) if zones is None
+                else read_on_grid(zones, band, fill=0).astype(np.uint16))
+        bands.append(hole_pixels(prov, strata, county, zone))
+        for recipe, p in prov.items():
+            b, a = hole_masks(p)
+            inside = p != OUTSIDE
+            if recipe == first:
+                before[row0:row0 + rows][inside] = b[inside]
+            after[recipe][row0:row0 + rows][inside] = a[inside]
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _write(out_dir / "holes_before.tif", before, transform, OUTSIDE,
+           "1 a TreeMap 2022 hole (provenance 2, 3 or 4), 0 not a hole")
+    for recipe, mask in after.items():
+        _write(out_dir / f"holes_after_{recipe}.tif", mask, transform, OUTSIDE,
+               f"1 a hole {recipe} leaves unmapped (provenance 3), 0 not a hole")
+    hole_table(bands, fips_list, zone_labels or {}).to_csv(out_dir / HOLES_TABLE, index=False)
+    sums = pd.concat(bands).groupby("recipe")[HOLE_COUNTS].sum()
+    total = {str(r): {c.replace("_px", "_acres"): round(float(sums.loc[str(r), c]) * ACRES_PER_PIXEL, 1)
+                      for c in HOLE_COUNTS} for r in runs}
+    (out_dir / "holes_summary.json").write_text(json.dumps(
+        {"recipes": total, "runs": {str(r): str(p) for r, p in runs.items()},
+         "zones": None if zones is None else str(zones), "counties": len(fips_list)}, indent=2))
+    return total
+
+
 # ── a set of counties or a state ────────────────────────────────────────────────────────
 
 RUN_LOG = "run_log.jsonl"
@@ -1098,8 +1305,10 @@ def check_stitched(out_dir: Path, inputs: Inputs) -> dict:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--recipe", type=Recipe, default=Recipe.V4, choices=list(Recipe),
-                        help="the add-back decision: rule, EVT gate and window (default: v4)")
+    parser.add_argument("--recipe", dest="recipes", type=Recipe, nargs="+", default=[Recipe.V4],
+                        choices=list(Recipe), metavar="RECIPE",
+                        help="the add-back decision: rule, EVT gate, window and minimum patch "
+                             f"area; one or more of {', '.join(Recipe)} (default: v4)")
     where = parser.add_mutually_exclusive_group()
     where.add_argument("--counties", nargs="+", help="county FIPS codes (default: the FL5 pilot)")
     where.add_argument("--state", help="every county of a state, by postal code or FIPS (FL, 12)")
@@ -1111,8 +1320,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="override the region's hansen.tif")
     parser.add_argument("--data-root", type=Path, default=DATA_ROOT,
                         help="TreeMap, LANDFIRE and the counties under it (default: /mnt/d)")
-    parser.add_argument("--out-root", type=Path, default=OUT_ROOT)
-    parser.add_argument("--min-acres", type=float, default=5.0)
+    parser.add_argument("--out-root", type=Path, default=OUT_ROOT,
+                        help="each recipe runs in <out-root>/<recipe>/")
     parser.add_argument("--ownership-scope", type=OwnershipRepairScope,
                         default=OwnershipRepairScope.ALL_FOREST, choices=list(OwnershipRepairScope))
     parser.add_argument("--stitch-name", default=None,
@@ -1128,26 +1337,39 @@ def main() -> None:
     shared = Inputs.at(args.data_root)
     inputs = Inputs.for_region(args.region_dir, obata=args.obata_tif, hansen=args.hansen_tif,
                                **{name: getattr(shared, name) for name in SHARED_SOURCES})
+    zoned = any(r.hole_model is HoleModel.ZONES for r in args.recipes)
     absent = [str(p) for p in (inputs.scored, inputs.model, inputs.ownership, inputs.hansen,
-                               inputs.obata) if not p.exists()]
+                               inputs.obata, *((inputs.zones, inputs.zone_table, inputs.zone_scored)
+                                               if zoned else ()))
+              if not p.exists()]
     if absent:
         raise SystemExit(f"missing inputs (run region_inputs first): {absent}")
     fips = state_counties(inputs.counties, args.state) if args.state else (
         args.counties or list(AOI_COUNTIES))
     name = args.stitch_name or stitch_name(args.state, fips)
-    if args.stage in (Stage.ALL, Stage.COUNTIES):
-        runs = run_counties(fips, args.recipe, inputs, args.out_root, workers=args.workers,
-                            sizes=county_grid_pixels(inputs.counties, fips),
-                            min_acres=args.min_acres, scope=args.ownership_scope)
-        failed = [r["fips"] for r in runs if r["status"] != "ok"]
-        if failed:
-            raise SystemExit(f"{len(failed)} counties failed, see {args.out_root / RUN_LOG}: {failed}")
-    if args.stage in (Stage.ALL, Stage.STITCH):
-        total = stitch(fips, args.out_root, inputs, name)
-        print(json.dumps({k: total[k] for k in ("recipe", "added_back_acres", "improved_forest_acres",
-                                                "published_forest_acres", "patches")}, indent=2))
-    if args.stage in (Stage.ALL, Stage.CHECK):
-        print(json.dumps(check_stitched(args.out_root / name, inputs), indent=2))
+    for recipe in args.recipes:
+        root = recipe_root(args.out_root, recipe)
+        if args.stage in (Stage.ALL, Stage.COUNTIES):
+            runs = run_counties(fips, recipe, inputs, root, workers=args.workers,
+                                sizes=county_grid_pixels(inputs.counties, fips),
+                                scope=args.ownership_scope)
+            failed = [r["fips"] for r in runs if r["status"] != "ok"]
+            if failed:
+                raise SystemExit(f"{len(failed)} counties failed, see {root / RUN_LOG}: {failed}")
+        if args.stage in (Stage.ALL, Stage.STITCH):
+            total = stitch(fips, root, inputs, name)
+            print(json.dumps({k: total[k] for k in ("recipe", "added_back_acres",
+                                                    "improved_forest_acres",
+                                                    "published_forest_acres", "patches")}, indent=2))
+        if args.stage in (Stage.ALL, Stage.CHECK):
+            print(json.dumps(check_stitched(root / name, inputs), indent=2))
+    if args.stage in (Stage.ALL, Stage.COMPARE):
+        region = Region(args.region_dir)
+        total = compare_runs({r: recipe_root(args.out_root, r) / name for r in args.recipes},
+                             inputs.counties, fips, args.out_root / "compare" / name,
+                             zones=region.zones if region.zones.exists() else None,
+                             zone_labels=region.zone_labels())
+        print(json.dumps(total, indent=2))
 
 
 if __name__ == "__main__":

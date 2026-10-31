@@ -15,6 +15,14 @@ module fills it, once per state:
 - ``us_forest_ownership.tif``: Harris/NWOS 2022 warped onto the grid
   (:mod:`prepare_ownership_fl`, which takes any grid).
 
+``zones`` writes ``zones.tif`` (uint16, 0 outside the state) and ``zones.csv``: one zone per
+EPA Level IV ecoregion inside the state, numbered by code, each with its hole acres by stratum
+and its sample supply, the interior pixels :mod:`sample_hole_points` could draw per role.
+Each zone gets its own hole model unless a role falls short of ``--per-role`` points
+(:func:`fold_zones`): it then folds into its Level III parent's model, fitted on the whole
+parent inside the state, or into the region's model when the parent is short too. The
+``model`` column names the model folder under ``models/``.
+
 ``model`` refits the AlphaEarth hole model on the state and scores it (Earth Engine;
 ``earthengine authenticate`` first): sample points from the strata, embed them, fit Stage A
 and Stage B (:mod:`classify_holes`), then score every S3/S4 tile of the grid
@@ -34,6 +42,7 @@ import sys
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Mapping, Sequence
+from enum import StrEnum
 from pathlib import Path
 
 import numpy as np
@@ -49,10 +58,18 @@ from pipeline.s1_initial_state.county_improvement import (
     DATA_ROOT,
     Grid,
     Inputs,
+    REGION_MODEL,
+    Lattice,
     Region,
     county_grid,
     hole_strata,
     read_on_grid,
+)
+from pipeline.s1_initial_state.sample_hole_points import (
+    CONFUSER_LIFEFORMS,
+    ROLES,
+    patch_filter,
+    role_masks,
 )
 from pipeline.spatial_ref import project_crs
 
@@ -62,6 +79,16 @@ BAND_ROWS = 2048
 GFC_RELEASE = "GFC-2025-v1.13"
 HANSEN_LAYERS = ("lossyear", "treecover2000")
 OWNERSHIP_CONUS = "RDS-2025-0045/Data/US_forest_ownership.tif"   # Harris/NWOS 2022, under the root
+ECOREGIONS_L4 = "us_eco_l4/us_eco_l4_no_st.shp"                  # EPA Level IV, under the root
+PER_ROLE = 1500            # sample_hole_points' default points per role
+SAMPLE_MIN_ACRES = 5.0     # and its minimum mapping unit
+
+
+class ModelScope(StrEnum):
+    """Whose hole model scores a zone."""
+    L4 = "l4"            # the zone's own
+    L3 = "l3"            # folded: its Level III parent's, fitted on the whole parent in the state
+    REGION = "region"    # folded, the parent short too: the region's own model
 
 
 def state_geometries(counties: Path, state: str):
@@ -187,6 +214,134 @@ def warp_hansen(tiles: Mapping[str, Sequence[Path]], dst: Path, grid: Grid,
                               tolerance=0, num_threads=threads, warp_mem_limit=1024)
 
 
+def role_supply(strata: np.ndarray, confuser: np.ndarray,
+                min_acres: float = SAMPLE_MIN_ACRES) -> dict[str, int]:
+    """Interior pixels per role that :mod:`sample_hole_points` could draw points from."""
+    return {role: int(patch_filter(mask, min_acres)[0].sum())
+            for role, mask in role_masks(strata, confuser).items()}
+
+
+def fold_zones(zones: pd.DataFrame, l3_supply: Mapping[str, Mapping[str, int]],
+               per_role: int = PER_ROLE) -> pd.DataFrame:
+    """``zones`` (``l4_code``, ``l3_code`` and a supply column per role) with the model each
+    uses: its own, its Level III parent's, or the region's (:class:`ModelScope`)."""
+    def fits(supply: Mapping[str, int]) -> bool:
+        return bool(supply) and all(supply[role] >= per_role for role in ROLES)
+
+    scopes, models = [], []
+    for row in zones.itertuples(index=False):
+        if fits({role: getattr(row, role) for role in ROLES}):
+            scopes.append(ModelScope.L4)
+            models.append(row.l4_code)
+        elif fits(l3_supply.get(row.l3_code, {})):
+            scopes.append(ModelScope.L3)
+            models.append(f"l3_{row.l3_code}")
+        else:
+            scopes.append(ModelScope.REGION)
+            models.append(REGION_MODEL)
+    return zones.assign(model_scope=pd.Series(scopes, index=zones.index, dtype=object),
+                        model=models)
+
+
+def zone_ids(ecoregions, state: Iterable):
+    """The Level IV ecoregions overlapping the state (EPSG:5070), one row each, numbered 1..n
+    by code: ``zone_id``, ``l4_code``, ``l4_name``, ``l3_code``, ``l3_name``, geometry."""
+    from shapely.ops import unary_union
+
+    outline = unary_union(list(state))
+    eco = ecoregions.rename(columns={"US_L4CODE": "l4_code", "US_L4NAME": "l4_name",
+                                     "US_L3CODE": "l3_code", "US_L3NAME": "l3_name"})
+    eco = eco.dissolve("l4_code", aggfunc="first", as_index=False)
+    eco = eco[eco.geometry.intersection(outline).area > 0].sort_values("l4_code")
+    eco.insert(0, "zone_id", np.arange(1, len(eco) + 1, dtype=np.uint16))
+    return eco[["zone_id", "l4_code", "l4_name", "l3_code", "l3_name", "geometry"]].reset_index(drop=True)
+
+
+def rasterize_zones(zones, state: Iterable, grid: Grid) -> np.ndarray:
+    """Zone ids on ``grid`` (uint16), 0 outside the state."""
+    ids = features.rasterize(zip(zones.geometry, zones["zone_id"].astype(int)), out_shape=grid.shape,
+                             transform=grid.transform, fill=0, dtype="uint16")
+    in_state = features.rasterize(((g, 1) for g in state), out_shape=grid.shape,
+                                  transform=grid.transform, fill=0, dtype="uint8")
+    ids[in_state == 0] = 0
+    return ids
+
+
+def _subgrid(grid: Grid, bounds: Sequence[float]) -> tuple[Window, Grid]:
+    """The window of ``grid`` covering ``bounds``, clipped to the grid."""
+    window, _ = Lattice(grid.transform.c, grid.transform.f).window(bounds)
+    height, width = grid.shape
+    c0, r0 = max(window.col_off, 0), max(window.row_off, 0)
+    c1, r1 = min(window.col_off + window.width, width), min(window.row_off + window.height, height)
+    window = Window(c0, r0, max(c1 - c0, 0), max(r1 - r0, 0))
+    return window, Grid(grid.transform * Affine.translation(c0, r0), (window.height, window.width))
+
+
+def _supply_over(region: Region, grid: Grid, inputs: Inputs, ids: Sequence[int], bounds,
+                 confuser_codes: np.ndarray) -> dict[str, int]:
+    """:func:`role_supply` over the strata of zones ``ids``, inside ``bounds``."""
+    window, sub = _subgrid(grid, bounds)
+    if 0 in sub.shape:
+        return dict.fromkeys(ROLES, 0)
+    with rasterio.open(region.zones) as src:
+        zone = src.read(1, window=window)
+    with rasterio.open(region.strata) as src:
+        strata = src.read(1, window=window)
+    strata[~np.isin(zone, ids)] = 0
+    del zone
+    with rasterio.open(inputs.evt(2022)[0]) as src:
+        evt_nodata = src.nodata
+    confuser = np.isin(read_on_grid(inputs.evt(2022)[0], sub, fill=evt_nodata), confuser_codes)
+    return role_supply(strata, confuser)
+
+
+def prepare_zones(state: str, region: Region, inputs: Inputs, ecoregions: Path,
+                  per_role: int = PER_ROLE, band_rows: int = BAND_ROWS) -> pd.DataFrame:
+    """``zones``: ``zones.tif`` and ``zones.csv`` on the region's strata grid (module doc)."""
+    import geopandas as gpd
+
+    state_geoms = state_geometries(inputs.counties, state)
+    with rasterio.open(region.strata) as src:
+        grid = Grid(src.transform, (src.height, src.width))
+    eco = gpd.read_file(ecoregions, bbox=state_geoms.envelope).to_crs(5070)
+    zones = zone_ids(eco, list(state_geoms))
+    n = len(zones)
+    counts = np.zeros((n + 1, 6), dtype=np.int64)
+    height, width = grid.shape
+    profile = dict(driver="GTiff", height=height, width=width, count=1, dtype="uint16",
+                   crs=project_crs(), transform=grid.transform, nodata=0, compress="deflate",
+                   tiled=True, blockxsize=512, blockysize=512, BIGTIFF="IF_SAFER")
+    with rasterio.open(region.zones, "w", **profile) as dst:
+        for row0 in range(0, height, band_rows):
+            rows = min(band_rows, height - row0)
+            band = Grid(grid.transform * Affine.translation(0, row0), (rows, width))
+            ids = rasterize_zones(zones, list(state_geoms), band)
+            strata = read_on_grid(region.strata, band, fill=0)
+            dst.write(ids, 1, window=Window(0, row0, width, rows))
+            counts += np.bincount((ids.astype(np.int64) * 6 + strata).ravel(), minlength=(n + 1) * 6
+                                  ).reshape(n + 1, 6)
+    for k in range(1, 6):
+        zones[f"S{k}_acres"] = (counts[zones["zone_id"].astype(int), k] * ACRES_PER_PIXEL).round(1)
+
+    legend = pd.read_csv(inputs.evt(2022)[1])
+    confuser_codes = legend.loc[legend["EVT_LF"].isin(CONFUSER_LIFEFORMS), "VALUE"].to_numpy()
+    supply = [_supply_over(region, grid, inputs, [z.zone_id], z.geometry.bounds, confuser_codes)
+              for z in zones.itertuples()]
+    zones = pd.concat([zones, pd.DataFrame(supply, columns=list(ROLES))], axis=1)
+    short = (zones[list(ROLES)] < per_role).any(axis=1)
+    l3_supply = {}
+    for l3 in sorted(zones.loc[short, "l3_code"].unique()):
+        members = zones[zones["l3_code"] == l3]
+        l3_supply[l3] = _supply_over(region, grid, inputs, members["zone_id"].astype(int).tolist(),
+                                     members.total_bounds, confuser_codes)
+    table = fold_zones(pd.DataFrame(zones.drop(columns="geometry")), l3_supply, per_role)
+    table.to_csv(region.zone_table, index=False)
+    (region.dir / "zones.json").write_text(json.dumps(
+        {"state": state, "ecoregions": str(ecoregions), "per_role": per_role,
+         "l3_supply": l3_supply}, indent=2))
+    return table
+
+
 def model_commands(region: Region) -> list[list[str]]:
     """The hole-model refit on ``region``: sample, embed, fit, score."""
     def module(name: str) -> list[str]:
@@ -233,13 +388,15 @@ def prepare_grid(state: str, region: Region, inputs: Inputs, tiles_dir: Path,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stage", choices=["grid", "model"])
+    parser.add_argument("stage", choices=["grid", "zones", "model"])
     parser.add_argument("--region-dir", type=Path, required=True)
     parser.add_argument("--state", help="postal code or state FIPS (grid)")
     parser.add_argument("--hansen-tiles-dir", type=Path, default=None,
                         help="GFC tiles, downloaded here when missing (default: <region-dir>/gfc)")
     parser.add_argument("--data-root", type=Path, default=DATA_ROOT,
-                        help="TreeMap, LANDFIRE, counties and RDS-2025-0045 under it")
+                        help="TreeMap, LANDFIRE, counties, RDS-2025-0045 and us_eco_l4 under it")
+    parser.add_argument("--per-role", type=int, default=PER_ROLE,
+                        help="zones: sample points every role needs for a zone's own model")
     args = parser.parse_args()
     region = Region(args.region_dir)
     region.dir.mkdir(parents=True, exist_ok=True)
@@ -253,6 +410,13 @@ def main() -> None:
         return
     if not region.strata.exists():
         parser.error(f"{region.strata} is missing: run grid first")
+    if args.stage == "zones":
+        if not args.state:
+            parser.error("zones needs --state")
+        table = prepare_zones(args.state, region, Inputs.at(args.data_root),
+                              args.data_root / ECOREGIONS_L4, args.per_role)
+        print(table.drop(columns=["l4_name", "l3_name"]).to_string(index=False))
+        return
     for command in model_commands(region):
         print(" ".join(command), flush=True)
         subprocess.run(command, check=True)

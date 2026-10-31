@@ -108,3 +108,25 @@ def test_scored_add_back_gates_s3_and_s4_on_both_stages_and_keeps_s1_s2_outright
     gate = GatedScores(similarity_threshold=0.9, decision_threshold=0.5)
     out = scored_add_back(strata, hole, scored, gate, min_acres=0.0)
     assert out[0].tolist() == [True, True, True, True, False, False]
+
+
+def test_per_zone_gates_take_each_pixels_zone_thresholds_and_pass_nothing_off_a_zone():
+    from pipeline.s1_initial_state.bookends import GatedScores
+
+    gate = GatedScores.per_zone(np.array([[1, 2, 0, 3]], dtype=np.uint16),
+                                {1: GatedScores(0.9, 0.5), 2: GatedScores(0.8, 0.6)})
+    assert gate.similarity_threshold.tolist() == [[0.9, 0.8, np.inf, np.inf]]
+    assert gate.decision_threshold.tolist() == [[0.5, 0.6, np.inf, np.inf]]
+
+
+def test_scored_add_back_applies_each_zones_own_thresholds():
+    from pipeline.s1_initial_state.bookends import GatedScores, scored_add_back
+    from pipeline.s1_initial_state.embed_holes import SCORE_SCALE
+
+    strata = np.full((1, 2), 3, dtype=np.uint8)
+    # Both pixels: probability 0.55, similarity 0.85.
+    scored = np.stack([np.full((1, 2), 0.55 * SCORE_SCALE), np.full((1, 2), 1.85 * SCORE_SCALE)])
+    gate = GatedScores.per_zone(np.array([[1, 2]], dtype=np.uint16),
+                                {1: GatedScores(0.9, 0.5), 2: GatedScores(0.8, 0.5)})
+    accepted = scored_add_back(strata, np.ones((1, 2), dtype=bool), scored, gate, min_acres=0.0)
+    assert accepted.tolist() == [[False, True]]

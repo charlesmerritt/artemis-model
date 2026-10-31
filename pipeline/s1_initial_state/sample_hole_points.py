@@ -59,6 +59,16 @@ APPLY_STRATA = (3, 4)  # S3 cut_2016_2022_open, S4 regrown_only
 
 # Only these LF2022 lifeforms make credible "truly leave it out" negatives.
 CONFUSER_LIFEFORMS = ("Herb", "Agriculture", "Shrub")
+ROLES = ("anchor_clearcut", "anchor_nonforest", "apply")
+
+
+def role_masks(strata: np.ndarray, confuser: np.ndarray) -> dict[str, np.ndarray]:
+    """Each role's eligible pixels; ``confuser`` is where LF2022's lifeform is a confuser."""
+    return {
+        "anchor_clearcut": np.isin(strata, ANCHOR_CLEARCUT_STRATA),
+        "anchor_nonforest": np.isin(strata, ANCHOR_NONFOREST_STRATA) & confuser,
+        "apply": np.isin(strata, APPLY_STRATA),
+    }
 
 
 def patch_filter(mask: np.ndarray, min_acres: float, erode: bool = True) -> tuple[np.ndarray, np.ndarray]:
@@ -106,13 +116,7 @@ def build_table(strata_tif: Path, per_role: int, min_acres: float, seed: int) ->
         transform, crs, bounds = src.transform, src.crs, src.bounds
 
     lifeform = evt2022_lifeform(strata.shape, bounds, transform)
-    confuser = np.isin(lifeform, CONFUSER_LIFEFORMS)
-
-    roles = {
-        "anchor_clearcut": np.isin(strata, ANCHOR_CLEARCUT_STRATA),
-        "anchor_nonforest": np.isin(strata, ANCHOR_NONFOREST_STRATA) & confuser,
-        "apply": np.isin(strata, APPLY_STRATA),
-    }
+    roles = role_masks(strata, np.isin(lifeform, CONFUSER_LIFEFORMS))
 
     rng = np.random.default_rng(seed)
     frames = []

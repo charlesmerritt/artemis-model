@@ -89,10 +89,21 @@ def unconditional_add_back(strata: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class GatedScores:
-    """A region's fitted Stage A / Stage B thresholds, applied to S3/S4."""
+    """A region's fitted Stage A / Stage B thresholds, applied to S3/S4: one pair for the
+    region, or a pair per pixel from its zone's model (:meth:`per_zone`)."""
 
-    similarity_threshold: float
-    decision_threshold: float
+    similarity_threshold: float | np.ndarray
+    decision_threshold: float | np.ndarray
+
+    @classmethod
+    def per_zone(cls, zone: np.ndarray, gates: dict[int, GatedScores]) -> GatedScores:
+        """Each pixel's zone's thresholds; a pixel in no zone, or a zone without a model,
+        passes nothing (infinite thresholds)."""
+        size = max(int(zone.max()), *gates) + 1 if gates else int(zone.max()) + 1
+        similarity, decision = np.full(size, np.inf), np.full(size, np.inf)
+        for z, gate in gates.items():
+            similarity[z], decision[z] = gate.similarity_threshold, gate.decision_threshold
+        return cls(similarity[zone], decision[zone])
 
     @classmethod
     def from_model_json(cls, path) -> GatedScores:
