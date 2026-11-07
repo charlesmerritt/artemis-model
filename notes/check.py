@@ -44,9 +44,12 @@ def check_policy() -> None:
                 continue
             unit = {"OWN_CODE": code, override["field"]: override["min_value"]}
             prescription = regime_assignment.assign_prescription(unit, config=config)
-            if prescription.template != "no_management" or prescription.regen_slot is not None:
+            if (prescription.prescription_id != "no_management"
+                    or prescription.regen_slot is not None):
                 raise ValueError(f"riparian ownership code {code}: management was assigned")
-            if regime_templates.build_thins(prescription.template, prescription.params):
+            keyfile = regime_templates.render_keyfile(
+                "example", "example", prescription.prescription_id, prescription.operations)
+            if any(line.startswith("ThinDBH") for line in keyfile.splitlines()):
                 raise ValueError("riparian prescription rendered a harvest")
     library = regime_library.validate_library(regime_library.load_library())
     for name in regime_library.regime_names(library):

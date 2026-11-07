@@ -101,14 +101,19 @@ def validate_projection(cycle_years: int, horizon_years: int) -> None:
 def enforce_schedule(
     years: dict, *, stand_age, inv_year: int, cycle_years: int,
     horizon_years: int, policy: HarvestEligibilityPolicy,
+    windows: dict[str, str] | None = None,
 ) -> tuple[dict, tuple[str, ...]]:
     """Defer a whole sequence, preserving intervals, then clip to the run horizon.
 
-    ``end_year`` is an inclusive repeated-entry window bound, not a harvest event.
-    Keep it explicit so template defaults cannot create out-of-horizon operations.
+    ``windows`` maps a repeated entry's start key to its inclusive window-end key; a
+    window end is a bound, not a harvest event. Without it, ``end_year`` bounds
+    ``start_year``. Bounds stay explicit so no default can create out-of-horizon operations.
     """
     validate_projection(cycle_years, horizon_years)
-    entries = [year for key, year in years.items() if key != "end_year"]
+    if windows is None:
+        windows = {"start_year": "end_year"} if "end_year" in years else {}
+    ends = set(windows.values())
+    entries = [year for key, year in years.items() if key not in ends]
     if not entries:
         return {}, ()
     age = usable_stand_age(stand_age)
@@ -123,11 +128,14 @@ def enforce_schedule(
     shifted = {key: year + delay for key, year in years.items()}
     horizon_end = inv_year + horizon_years
     kept = {key: year for key, year in shifted.items() if year <= horizon_end}
-    if "end_year" in shifted:
-        last_cycle = inv_year + (horizon_years // cycle_years) * cycle_years
-        kept["end_year"] = min(shifted["end_year"], last_cycle)
-        if "start_year" not in kept or kept["start_year"] > kept["end_year"]:
-            kept = {}
+    last_cycle = inv_year + (horizon_years // cycle_years) * cycle_years
+    for start, end in windows.items():
+        if end not in shifted:
+            continue
+        kept[end] = min(shifted[end], last_cycle)
+        if start not in kept or kept[start] > kept[end]:
+            kept.pop(start, None)
+            kept.pop(end)
     if kept != shifted:
         notes.append(f"harvest eligibility: schedule clipped to {horizon_end} horizon")
     return kept, tuple(notes)

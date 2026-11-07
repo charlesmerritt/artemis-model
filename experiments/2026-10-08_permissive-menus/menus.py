@@ -1,5 +1,10 @@
 """Menu variants for the 2026-10-08 permissive-menu sweep, and how each renders to FVS.
 
+FROZEN: PER-87 replaced the template renderer this imports (`build_thins`,
+`build_regeneration`) with prescriptions as entry lists, so this experiment no longer
+imports. Reproduce it at commit 67204d8. Its repeated rotations are ported to the
+pipeline in PER-87..PER-92.
+
 A *menu variant* is one answer to "what may each stand choose from?". The sweep holds the
 landscape, the TPO targets, the objective weights and the search fixed (all the
 2026-09-14/09-28 pipeline's) and varies only this. Three things vary:

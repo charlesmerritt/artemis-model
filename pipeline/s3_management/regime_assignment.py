@@ -43,10 +43,10 @@ Usage (a doctest; ``scripts/check_docs.py`` runs it):
     >>> p = assign_prescription({"OWN_CODE": 4, "FORTYPCD": 161, "stand_age": 22})
     >>> p.owner_class, p.prescription_id, p.regen_slot
     ('corporate', 'pine_plantation_short_rotation', 'planted_pine_regen')
-    >>> p.params  # a 22-year-old stand on a 25-year rotation is cut at the next cycle
-    {'year': 2027}
-    >>> eligible_prescriptions("federal")
-    ['public_selection_light', 'public_thin_restore', 'no_management']
+    >>> [op.year for op in p.operations]  # 22 years old on a 25-year rotation: the next cycle
+    [2027]
+    >>> eligible_prescriptions("federal", "hardwood")  # every class: the permissive menu
+    ['natural_short_rotation', 'hardwood_clearcut_regen', 'family_light_thin', 'family_uneven_aged_selection', 'public_selection_light', 'public_thin_restore', 'no_management']
 """
 
 from __future__ import annotations
@@ -54,6 +54,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 
@@ -64,6 +65,7 @@ from pipeline.harvest_eligibility import (
     HarvestEligibilityPolicy, enforce_schedule, load_harvest_eligibility, unknown_age_notes,
     usable_stand_age, validate_projection,
 )
+from pipeline.s4_fvs.regime_templates import Operation, RegenMode, ThinDBH, regeneration_after
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "management_regimes.yaml"
 
@@ -81,13 +83,87 @@ _HARDWOOD_WORDS = ("oak", "hickory", "gum", "cypress", "maple", "beech", "hardwo
 PINE, HARDWOOD, OTHER = "pine", "hardwood", "other"
 
 
+class EntryKind(StrEnum):
+    """What a harvest entry removes. Every kind renders as one `ThinDBH` record."""
+    COMMERCIAL_THIN = "commercial_thin"            # a DBH window; the stand keeps growing
+    SELECTION = "selection"                        # a proportion across every diameter
+    REGENERATION_HARVEST = "regeneration_harvest"  # the whole stand, then regeneration
+
+
+class Anchor(StrEnum):
+    """What an entry's `at` is measured from."""
+    STAND_AGE = "stand_age"                # `at` is a stand age
+    YEARS_FROM_START = "years_from_start"  # `at` is years after the inventory year
+
+
+_ENTRY_KEYS = {"kind", "anchor", "at", "every", "until", "proportion", "min_dbh", "max_dbh",
+               "species", "regeneration"}
+_REQUIRED_KEYS = {
+    EntryKind.COMMERCIAL_THIN: {"max_dbh", "proportion"},
+    EntryKind.SELECTION: {"proportion"},
+    EntryKind.REGENERATION_HARVEST: {"regeneration"},
+}
+_FORBIDDEN_KEYS = {
+    EntryKind.COMMERCIAL_THIN: {"regeneration"},
+    EntryKind.SELECTION: {"regeneration", "min_dbh", "max_dbh"},
+    EntryKind.REGENERATION_HARVEST: {"proportion", "min_dbh", "max_dbh"},
+}
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One harvest entry of a prescription, as declared in `management_regimes.yaml`."""
+
+    kind: EntryKind
+    anchor: Anchor
+    at: float
+    proportion: float = 1.0
+    min_dbh: float = 0.0
+    max_dbh: float = 999.0
+    species: int = 0
+    every: int | None = None
+    until: float | None = None
+    regen_mode: RegenMode | None = None
+
+    @classmethod
+    def from_config(cls, raw: Mapping) -> Entry:
+        """Parse one `entries:` item. An unknown or misplaced key is a config error."""
+        unknown = set(raw) - _ENTRY_KEYS
+        if unknown:
+            raise ValueError(f"unknown entry keys {sorted(unknown)} in {dict(raw)}")
+        kind = EntryKind(raw["kind"])
+        missing = _REQUIRED_KEYS[kind] - set(raw)
+        misplaced = _FORBIDDEN_KEYS[kind] & set(raw)
+        if missing or misplaced:
+            raise ValueError(f"{kind} entry: missing {sorted(missing)}, "
+                             f"not allowed {sorted(misplaced)} in {dict(raw)}")
+        if ("every" in raw) != ("until" in raw):
+            raise ValueError(f"`every` and `until` go together in {dict(raw)}")
+        regeneration = raw.get("regeneration")
+        return cls(
+            kind=kind, anchor=Anchor(raw["anchor"]), at=float(raw["at"]),
+            proportion=float(raw.get("proportion", 1.0)),
+            min_dbh=float(raw.get("min_dbh", 0.0)), max_dbh=float(raw.get("max_dbh", 999.0)),
+            species=int(raw.get("species", 0)),
+            every=int(raw["every"]) if "every" in raw else None,
+            until=float(raw["until"]) if "until" in raw else None,
+            regen_mode=RegenMode(regeneration["mode"]) if regeneration else None,
+        )
+
+    def operation(self, year: int, stand_sdi: Mapping[str, float] | None) -> Operation:
+        if self.kind is EntryKind.REGENERATION_HARVEST:
+            return Operation(ThinDBH(year, 1.0),
+                             regeneration_after(year, self.regen_mode, stand_sdi))
+        return Operation(ThinDBH(year, self.proportion, min_dbh=self.min_dbh,
+                                 max_dbh=self.max_dbh, species=self.species))
+
+
 @dataclass(frozen=True)
 class Prescription:
-    """One unit's assigned prescription, resolved to a renderable template + parameters."""
+    """One unit's assigned prescription, resolved to dated operations."""
 
     prescription_id: str
-    template: str
-    params: dict
+    operations: tuple[Operation, ...]
     owner_class: str
     forest_type_branch: str
     regen_slot: str | None = None
@@ -214,7 +290,7 @@ def _stand_age(unit: Mapping) -> float | None:
     return None
 
 
-def resolve_schedule(
+def resolve_operations(
     spec: dict,
     *,
     inv_year: int,
@@ -222,132 +298,60 @@ def resolve_schedule(
     horizon_years: int,
     stand_age: float | None,
     harvest_eligibility: HarvestEligibilityPolicy | None = None,
-) -> tuple[dict, tuple[str, ...]]:
+    stand_sdi: Mapping[str, float] | None = None,
+) -> tuple[tuple[Operation, ...], tuple[str, ...]]:
     """
-    Resolve a prescription's schedule into absolute entry years.
+    Resolve a prescription's entries into dated operations for one stand.
 
-    Returns ``(year_params, notes)``. Age-based schedules place each entry at
-    ``target_age - stand_age`` years out, snapped up to a cycle boundary. The shared age
-    policy then defers the sequence or excludes unknown-age management, and clips to the
-    horizon. Repeated end bounds stay explicit to prevent template-default expansion.
+    Returns ``(operations, notes)``, operations in year order. A `stand_age` entry lands
+    ``at - stand_age`` years out and a `years_from_start` entry ``at`` years out, both
+    snapped up to a cycle boundary. The shared age policy then defers the whole sequence
+    or excludes unknown-age management, and clips to the horizon; `every`/`until` expands
+    a repeated entry only after its window has been clipped. ``stand_sdi`` is the stand's
+    own composition, which natural regeneration follows.
     """
     validate_projection(cycle_years, horizon_years)
-    timing_keys = {"year", "thin_year", "clearcut_year", "start_year", "end_year"}
-    if timing_keys.intersection(spec.get("params", {})):
-        raise ValueError("entry years must be declared in schedule, not params")
-    schedule = spec["schedule"]
-    mode = schedule["mode"]
-    offsets = schedule.get("offsets", {})
-    notes: list[str] = []
+    entries = [Entry.from_config(raw) for raw in spec["entries"]]
+    if not entries:
+        return (), ()
     policy = harvest_eligibility or load_harvest_eligibility()
-
-    if mode == "none":
-        return {}, ()
-
     raw_age, stand_age = stand_age, usable_stand_age(stand_age)
     if stand_age is None:
-        return {}, unknown_age_notes(raw_age, policy)
+        return (), unknown_age_notes(raw_age, policy)
 
-    if mode == "offset_based":
-        years = {
-            key: inv_year + (
-                _floor_to_cycle(offset, cycle_years)
-                if key == "end_year"
-                else _snap_to_cycle(offset, cycle_years)
-            )
-            for key, offset in offsets.items()
-        }
-    elif mode == "age_based":
-        years = {}
-        if "first_thin_age" in schedule:
-            years["thin_year"] = inv_year + _snap_to_cycle(
-                schedule["first_thin_age"] - stand_age, cycle_years
-            )
-        rotation_key = "clearcut_year" if "first_thin_age" in schedule else "year"
-        years[rotation_key] = inv_year + _snap_to_cycle(
-            schedule["rotation_years"] - stand_age, cycle_years
-        )
-        # An overmature stand whose thin lands at or after its rotation harvest does not
-        # get thinned — it gets harvested. Dropping the thin here is what makes that
-        # explicit rather than emitting two entries in the same cycle.
-        if "thin_year" in years and years["thin_year"] >= years[rotation_key]:
-            del years["thin_year"]
+    years: dict[str, int] = {}
+    windows: dict[str, str] = {}
+    for i, entry in enumerate(entries):
+        lead = entry.at - stand_age if entry.anchor is Anchor.STAND_AGE else entry.at
+        years[str(i)] = inv_year + _snap_to_cycle(lead, cycle_years)
+        if entry.until is not None:
+            windows[str(i)] = f"{i}.until"
+            years[f"{i}.until"] = inv_year + _floor_to_cycle(entry.until, cycle_years)
+
+    # An overmature stand whose thin lands at or after its rotation harvest does not get
+    # thinned — it gets harvested. Dropping the thin here is what makes that explicit
+    # rather than emitting two entries in the same cycle.
+    notes: list[str] = []
+    harvests = [years[str(i)] for i, e in enumerate(entries)
+                if e.kind is EntryKind.REGENERATION_HARVEST and e.anchor is Anchor.STAND_AGE]
+    for i, entry in enumerate(entries):
+        if (harvests and entry.anchor is Anchor.STAND_AGE
+                and entry.kind is not EntryKind.REGENERATION_HARVEST
+                and years[str(i)] >= min(harvests)):
+            del years[str(i)]
             notes.append("thin dropped: stand is at or past rotation age")
-    else:
-        raise ValueError(f"unknown schedule mode {mode!r} in management_regimes.yaml")
 
     kept, eligibility_notes = enforce_schedule(
         years, stand_age=stand_age, inv_year=inv_year, cycle_years=cycle_years,
-        horizon_years=horizon_years, policy=policy,
+        horizon_years=horizon_years, policy=policy, windows=windows,
     )
-    return kept, (*notes, *eligibility_notes)
-
-
-# The parameter names each template builder in pipeline/s4_fvs/regime_templates.py reads.
-# Also serves as a config check: a `params:` key a template cannot consume is a typo, and
-# silently passing it through would make the mistake invisible in the rendered keyfile.
-_TEMPLATE_PARAMS = {
-    "no_management": set(),
-    "clearcut": {"year"},
-    "thin_from_below": {"year", "max_dbh", "proportion"},
-    "thin_from_below_repeated": {"start_year", "end_year", "interval", "proportion", "max_dbh"},
-    "selection_harvest": {"start_year", "end_year", "interval", "proportion"},
-    "plantation_rotation": {"thin_year", "clearcut_year", "thin_proportion", "thin_max_dbh"},
-}
-
-
-# The entry years each template cannot render without. Checked symmetrically, because the
-# horizon filter can drop either half of a pair: a rotation whose thin lands inside the
-# horizon but whose harvest does not is just as reachable as the reverse.
-_TEMPLATE_REQUIRED_YEARS = {
-    "no_management": set(),
-    "clearcut": {"year"},
-    "thin_from_below": {"year"},
-    "thin_from_below_repeated": {"start_year"},
-    "selection_harvest": {"start_year"},
-    "plantation_rotation": {"thin_year", "clearcut_year"},
-}
-
-
-def _template_for(spec: dict, year_params: dict) -> str:
-    """
-    The template that actually renders, after schedule resolution may have dropped entries.
-
-    Downgrades rather than rendering a template whose required years are incomplete. A
-    rotation that kept only its final harvest is a clearcut; one that kept only its thin is
-    a thin; one that kept neither is no management. Asking for a missing year instead would
-    raise ``KeyError`` deep in parameter assembly.
-    """
-    template = spec["template"]
-    if not year_params:
-        return "no_management"
-
-    if template == "plantation_rotation":
-        has_thin = "thin_year" in year_params
-        has_clearcut = "clearcut_year" in year_params
-        if has_thin and has_clearcut:
-            return template
-        if has_clearcut:
-            return "clearcut"          # only the final harvest survived
-        if has_thin:
-            return "thin_from_below"   # only the commercial thin survived
-        return "no_management"
-
-    if not _TEMPLATE_REQUIRED_YEARS[template] <= set(year_params):
-        return "no_management"
-    return template
-
-
-def _rename_for_template(template: str, year_params: dict) -> dict:
-    """Map resolved year keys onto the parameter names each template builder expects."""
-    if template == "clearcut":
-        return {"year": year_params.get("year", year_params.get("clearcut_year"))}
-    if template == "thin_from_below":
-        # A downgraded rotation carries its entry as `thin_year`; a native thin as `year`.
-        return {"year": year_params.get("year", year_params.get("thin_year"))}
-    if template == "plantation_rotation":
-        return {"thin_year": year_params["thin_year"], "clearcut_year": year_params["clearcut_year"]}
-    return dict(year_params)
+    operations = [
+        entry.operation(year, stand_sdi)
+        for i, entry in enumerate(entries) if str(i) in kept
+        for year in range(kept[str(i)], kept.get(f"{i}.until", kept[str(i)]) + 1,
+                          entry.every or 1)
+    ]
+    return tuple(sorted(operations, key=lambda op: op.year)), (*notes, *eligibility_notes)
 
 
 # ---- assignment -----------------------------------------------------------------------
@@ -416,10 +420,11 @@ def assign_prescription(
     config: dict | None = None,
 ) -> Prescription:
     """
-    Assign one unit's default prescription and resolve it to a renderable template.
+    Assign one unit's default prescription and resolve it to dated operations.
 
     ``unit`` is any mapping. Recognised keys: the Harris ownership value
-    (``OWN_CODE``, optionally with its ``OWN_TYPE`` label), ``SMZ_Pct``, a forest-type field, and ``stand_age``.
+    (``OWN_CODE``, optionally with its ``OWN_TYPE`` label), ``SMZ_Pct``, a forest-type field,
+    ``stand_age``, and ``stand_sdi`` (species → SDI, which natural regeneration follows).
     Missing forest type degrades to ``other``. Missing age on a managed prescription
     raises MissingStandAgeError (see harvest_eligibility.unknown_age_action).
     """
@@ -447,7 +452,7 @@ def assign_prescription(
     override = config["overrides"]["riparian"]
     if _is_riparian(unit, override):
         return Prescription(
-            prescription_id=override["prescription"], template="no_management", params={},
+            prescription_id=override["prescription"], operations=(),
             owner_class=owner_class, forest_type_branch=branch, regen_slot=None,
             notes=("riparian override: no entry, ever",),
         )
@@ -455,64 +460,36 @@ def assign_prescription(
     prescription_id = config["owner_classes"][owner_class]["default"][branch]
     spec = config["prescriptions"][prescription_id]
 
-    year_params, notes = resolve_schedule(
+    operations, notes = resolve_operations(
         spec, inv_year=inv_year, cycle_years=cycle_years,
         horizon_years=horizon_years, stand_age=_stand_age(unit),
-        harvest_eligibility=policy,
+        harvest_eligibility=policy, stand_sdi=unit.get("stand_sdi"),
     )
-    template = _template_for(spec, year_params)
-    if template == "no_management":
-        params = {}
-        if spec["template"] != "no_management":
-            notes = (*notes, "resolved to no_management: no eligible entry inside the horizon")
-    else:
-        params = {**_rename_for_template(template, year_params), **spec.get("params", {})}
-        params = {k: v for k, v in params.items() if k in _TEMPLATE_PARAMS[template]}
+    if spec["entries"] and not operations:
+        notes = (*notes, "resolved to no_management: no eligible entry inside the horizon")
 
     regen = spec.get("regen")
-    regen_slot = regen["treelist_slot"] if regen and template != "no_management" else None
+    regen_slot = regen["treelist_slot"] if regen and operations else None
 
     return Prescription(
-        prescription_id=prescription_id, template=template, params=params,
+        prescription_id=prescription_id, operations=operations,
         owner_class=owner_class, forest_type_branch=branch, regen_slot=regen_slot,
         notes=(*notes, *assignment.flags),
     )
-
-
-def assign_regime(unit: Mapping, inv_year: int = 2022) -> tuple[str, dict]:
-    """
-    Return ``(template_name, params)`` for a unit — the keyfile-facing view.
-
-    Thin wrapper over :func:`assign_prescription` for callers that only need what
-    `pipeline.s4_fvs.regime_templates.render_keyfile` consumes.
-    """
-    prescription = assign_prescription(unit, inv_year=inv_year)
-    return prescription.template, prescription.params
-
-
-def assign_regimes(units, inv_year: int = 2022):
-    """Row-wise assignment over a DataFrame/GeoDataFrame; returns it with `regime` and
-    `regime_params` columns added."""
-    df = units.copy()
-    assignments = [assign_regime(row, inv_year=inv_year) for _, row in df.iterrows()]
-    df["regime"] = [a[0] for a in assignments]
-    df["regime_params"] = [a[1] for a in assignments]
-    return df
 
 
 def assign_prescriptions(units, inv_year: int | None = None):
     """
     Row-wise :func:`assign_prescription` over a DataFrame/GeoDataFrame.
 
-    Adds ``prescription``, ``regime`` (the template), ``regime_params``, ``owner_class``,
-    ``regen_slot``, and ``assignment_notes``. ``owner_class`` and ``regen_slot`` are what
-    the trajectory-library key and the regeneration restart need downstream.
+    Adds ``prescription``, ``operations``, ``owner_class``, ``regen_slot``, and
+    ``assignment_notes``. ``owner_class`` and ``regen_slot`` are what the
+    trajectory-library key and the regeneration restart need downstream.
     """
     df = units.copy()
     assignments = [assign_prescription(row, inv_year=inv_year) for _, row in df.iterrows()]
     df["prescription"] = [a.prescription_id for a in assignments]
-    df["regime"] = [a.template for a in assignments]
-    df["regime_params"] = [a.params for a in assignments]
+    df["operations"] = [a.operations for a in assignments]
     df["owner_class"] = [a.owner_class for a in assignments]
     df["regen_slot"] = [a.regen_slot for a in assignments]
     df["assignment_notes"] = [";".join(a.notes) for a in assignments]

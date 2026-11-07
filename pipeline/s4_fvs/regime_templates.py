@@ -1,43 +1,39 @@
 """
-FVS management-regime templates (Phase 3.1).
+FVS keyfile rendering for resolved prescriptions (Phase 3.1).
 
-These are the **prescription families** the trajectory libraries are built from: one
-keyfile per ``(stand, prescription)`` pair, where a prescription is a family with its
-parameters bound by ``config/management_regimes.yaml``. Which prescriptions a stand may
-draw on is set by its ownership class; see `docs/architecture/presentation.html#ownership`.
+The trajectory libraries are built from one keyfile per ``(stand, prescription)`` pair.
+A prescription is an ordered list of entries in ``config/management_regimes.yaml``;
+`pipeline.s3_management.regime_assignment` resolves those entries for one stand into
+dated :class:`Operation` objects, and this module writes them out. Which prescriptions a
+stand may draw on is set by its ownership class; see
+`docs/architecture/presentation.html#ownership`.
 Library runs are **continuous — one uninterrupted FVS run per keyfile, no restart barrier**,
 which is what keeps them independent, parallelizable, and free of the FFE carbon artifact
 measured in `research/restart_fidelity/outputs/arm_c_vs_a.txt`.
 
-Renders per-stand FVS keyfiles for a small library of silvicultural regimes. Every harvest
-is expressed with the **`ThinDBH` keyword** — the one management keyword already verified
-against real FVS runs in this project (`research/restart_fidelity/make_cut_keyfiles.py`):
+Every harvest — commercial thin, selection entry or regeneration harvest — is expressed
+with the **`ThinDBH` keyword**, the one management keyword already verified against real
+FVS runs in this project (`research/restart_fidelity/make_cut_keyfiles.py`):
 
     ThinDBH   <year>   <min_dbh>   <max_dbh>   <proportion>   <species>
 
 read in fixed 10-column fields, where ``proportion`` is the fraction of TPA removed across
-the DBH window (min→max), species 0 = all. Building every regime from this one verified
-keyword keeps the generated keyfiles trustworthy:
+the DBH window (min→max), species 0 = all. A regeneration harvest is proportion 1.0 across
+DBH 0–999. Building every entry from this one verified keyword keeps the generated
+keyfiles trustworthy.
 
-    - **no_management** — no cut (the baseline).
-    - **clearcut** — remove all trees (proportion 1.0, DBH 0–999) at a target year.
-    - **thin_from_below** — remove a proportion of the *small* trees (DBH 0–``max_dbh``).
-    - **thin_from_below_repeated** — that same thin repeated on an interval.
-    - **selection_harvest** — a light proportional thin repeated on an interval.
-    - **plantation_rotation** — a commercial thin, then a final clearcut at rotation age.
-
-Stand-replacing harvests (`clearcut`, and the final cut of `plantation_rotation`) are
-followed by a **regeneration record** inside an `Estab` packet — `Plant` for an artificial
-replant, `Natural` for natural regeneration. Without one, a clearcut stand stays bare for
-the remainder of the horizon, which understates volume and carbon and (under the
-trajectory-library architecture) biases the scheduler against clearcut trajectories for a
-reason that is a modelling artifact rather than silviculture.
+Each regeneration harvest is followed by **regeneration records** inside its own `Estab`
+packet — `Plant` for an artificial replant, `Natural` for natural regeneration. Without
+one, a clearcut stand stays bare for the remainder of the horizon, which understates
+volume and carbon and (under the trajectory-library architecture) biases the scheduler
+against clearcut trajectories for a reason that is a modelling artifact rather than
+silviculture.
 
 Which species regenerate follows **Diaz et al. (2015)** (`docs/references/`): natural
 regeneration is limited to the species already present in the stand, apportioned by each
 species' share of stand SDI (``apportion_by_sdi``, from the caller's ``stand_sdi``).
 Planting is treated separately in that same work — planted species is a management choice,
-so `plantation_rotation` uses the configured commercial species regardless of what stood
+so `RegenMode.PLANT` uses the configured commercial species regardless of what stood
 there before.
 
 **Every keyword layout and every number lives in `config/fvs_keywords.yaml`**, which is the
@@ -50,16 +46,17 @@ their field layouts verified the same way first. The schedule/DataBase scaffoldi
 the verified keyfiles exactly.
 
 Usage:
-    from pipeline.s4_fvs.regime_templates import render_keyfile
-    key = render_keyfile(stand_id="MU_123", stand_cn="MU_123",
-                         regime="thin_from_below", params={"year": 2032, "max_dbh": 8, "proportion": 0.4})
+    from pipeline.s4_fvs.regime_templates import Operation, ThinDBH, render_keyfile
+    key = render_keyfile(stand_id="MU_123", stand_cn="MU_123", regime="family_light_thin",
+                         operations=[Operation(ThinDBH(2032, 0.4, max_dbh=8.0))])
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 import yaml
@@ -88,7 +85,6 @@ def load_keyword_config(path: Path | None = None) -> dict:
 
 KEYWORD_CONFIG = load_keyword_config()
 KEYWORD_FIELDS: dict[str, list[str]] = KEYWORD_CONFIG["keyword_fields"]
-REGIME_DEFAULTS: dict[str, dict] = KEYWORD_CONFIG["defaults"]["regimes"]
 REGEN_DEFAULTS: dict = KEYWORD_CONFIG["defaults"]["regeneration"]
 
 # FVS reads keyword records in fixed 10-column fields: columns 1-10 hold the keyword,
@@ -211,94 +207,26 @@ class Regeneration:
         )
 
 
-# ---- regime → list[ThinDBH] builders -------------------------------------------------
-
-def no_management(params: dict) -> list[ThinDBH]:
-    return []
-
-
-def clearcut(params: dict) -> list[ThinDBH]:
-    return [ThinDBH(year=int(params["year"]), proportion=1.0)]
+class RegenMode(StrEnum):
+    """How a stand restarts after a regeneration harvest."""
+    PLANT = "plant"        # the configured commercial species: a management decision
+    NATURAL = "natural"    # the stand's own species, apportioned by SDI share
 
 
-def thin_from_below(params: dict) -> list[ThinDBH]:
-    defaults = REGIME_DEFAULTS["thin_from_below"]
-    return [ThinDBH(
-        year=int(params["year"]),
-        proportion=float(params.get("proportion", defaults["proportion"])),
-        min_dbh=0.0,
-        max_dbh=float(params.get("max_dbh", defaults["max_dbh"])),
-    )]
+@dataclass(frozen=True)
+class Operation:
+    """One harvest in a resolved prescription, and the regeneration it causes.
 
-
-def thin_from_below_repeated(params: dict) -> list[ThinDBH]:
-    """A thin from below repeated every ``interval`` years across a window.
-
-    The mechanical half of the thin-and-burn regime used on southern pine public land.
-    Prescribed fire is not modelled — the FVS fire keywords are unverified here and the FFE
-    state does not survive a restart barrier (`research/restart_fidelity/outputs/arm_c_vs_a.txt`).
+    Only a regeneration harvest regenerates. A commercial thin or a selection entry keeps
+    the overstory, so the residual stand is the seed source and FVS's own ingrowth handling
+    applies — adding a Plant record to a thin would double-count.
     """
-    defaults = REGIME_DEFAULTS["thin_from_below_repeated"]
-    start = int(params["start_year"])
-    end = int(params.get("end_year", start + defaults["window_years"]))
-    interval = int(params.get("interval", defaults["interval"]))
-    proportion = float(params.get("proportion", defaults["proportion"]))
-    max_dbh = float(params.get("max_dbh", defaults["max_dbh"]))
-    return [
-        ThinDBH(year=y, proportion=proportion, min_dbh=0.0, max_dbh=max_dbh)
-        for y in range(start, end + 1, interval)
-    ]
+    cut: ThinDBH
+    regeneration: tuple[Regeneration, ...] = ()
 
-
-def selection_harvest(params: dict) -> list[ThinDBH]:
-    """Light proportional thins every ``interval`` years across a window of years."""
-    defaults = REGIME_DEFAULTS["selection_harvest"]
-    start = int(params["start_year"])
-    end = int(params.get("end_year", start + defaults["window_years"]))
-    interval = int(params.get("interval", defaults["interval"]))
-    proportion = float(params.get("proportion", defaults["proportion"]))
-    return [ThinDBH(year=y, proportion=proportion) for y in range(start, end + 1, interval)]
-
-
-def plantation_rotation(params: dict) -> list[ThinDBH]:
-    """A commercial thin from below, then a final clearcut at rotation age."""
-    defaults = REGIME_DEFAULTS["plantation_rotation"]
-    return [
-        ThinDBH(year=int(params["thin_year"]),
-                proportion=float(params.get("thin_proportion", defaults["thin_proportion"])),
-                max_dbh=float(params.get("thin_max_dbh", defaults["thin_max_dbh"]))),
-        ThinDBH(year=int(params["clearcut_year"]), proportion=1.0),
-    ]
-
-
-REGIMES = {
-    "no_management": no_management,
-    "clearcut": clearcut,
-    "thin_from_below": thin_from_below,
-    "thin_from_below_repeated": thin_from_below_repeated,
-    "selection_harvest": selection_harvest,
-    "plantation_rotation": plantation_rotation,
-}
-
-
-def build_thins(regime: str, params: dict) -> list[ThinDBH]:
-    """Return the ordered ThinDBH operations for a regime."""
-    if regime not in REGIMES:
-        raise ValueError(f"unknown regime {regime!r}; choices: {sorted(REGIMES)}")
-    return REGIMES[regime](params)
-
-
-# ---- regime → list[Regeneration] builders --------------------------------------------
-#
-# Only stand-replacing harvests regenerate. `thin_from_below` and `selection_harvest`
-# retain the overstory, so the residual stand is the seed source and FVS's own ingrowth
-# handling applies — adding a Plant record to a thin would double-count.
-#
-# Default mode per regime: `plantation_rotation` replants (plantation intent, the whole
-# point of the rotation), `clearcut` regenerates naturally. Override either with the
-# `regen` param: "plant", "natural", or "none".
-
-_REGEN_MODES = {"plant", "natural", "none"}
+    @property
+    def year(self) -> int:
+        return self.cut.year
 
 
 def apportion_by_sdi(
@@ -341,37 +269,31 @@ def apportion_by_sdi(
     return sorted(pairs, key=lambda pair: (-pair[1], pair[0]))
 
 
-def _regen_after(harvest_year: int, params: dict, *, default_mode: str) -> list[Regeneration]:
-    """Build the regeneration records following a stand-replacing harvest.
+def regeneration_after(
+    harvest_year: int, mode: RegenMode, stand_sdi: Mapping[str, float] | None = None,
+) -> tuple[Regeneration, ...]:
+    """Build the regeneration records following a regeneration harvest.
 
     Natural regeneration follows the stand's own composition (see ``apportion_by_sdi``) when
     the caller supplies ``stand_sdi``; planting uses the configured commercial species,
     because what gets planted is a management decision rather than a property of the stand
     that was cut — the same split Diaz et al. drew.
     """
-    mode = str(params.get("regen", default_mode)).lower()
-    if mode not in _REGEN_MODES:
-        raise ValueError(f"regen must be one of {sorted(_REGEN_MODES)}, got {mode!r}")
-    if mode == "none":
-        return []
-
-    natural = mode == "natural"
-    year = harvest_year + int(params.get("regen_delay_years", REGEN_DEFAULTS["delay_years"]))
-    default_tpa = REGEN_DEFAULTS["natural_tpa"] if natural else REGEN_DEFAULTS["plant_tpa"]
-    total_tpa = float(params.get("regen_tpa", default_tpa))
+    natural = mode is RegenMode.NATURAL
+    year = harvest_year + int(REGEN_DEFAULTS["delay_years"])
+    total_tpa = float(REGEN_DEFAULTS["natural_tpa"] if natural else REGEN_DEFAULTS["plant_tpa"])
     shared = {
         "natural": natural,
-        "survival_pct": float(params.get("regen_survival_pct", REGEN_DEFAULTS["survival_pct"])),
-        "age": float(params.get("regen_age", REGEN_DEFAULTS["age"])),
-        "height_ft": float(params.get("regen_height_ft", REGEN_DEFAULTS["height_ft"])),
+        "survival_pct": float(REGEN_DEFAULTS["survival_pct"]),
+        "age": float(REGEN_DEFAULTS["age"]),
+        "height_ft": float(REGEN_DEFAULTS["height_ft"]),
     }
 
-    stand_sdi = params.get("stand_sdi")
     if natural and REGEN_DEFAULTS["natural_follows_stand_composition"] and stand_sdi:
-        return [
+        return tuple(
             Regeneration(year=year, species=sp, trees_per_acre=tpa, **shared)
             for sp, tpa in apportion_by_sdi(stand_sdi, total_tpa)
-        ]
+        )
 
     if natural and not stand_sdi:
         # Not silent: falling back means the Diaz composition rule was skipped for this
@@ -385,46 +307,11 @@ def _regen_after(harvest_year: int, params: dict, *, default_mode: str) -> list[
     species_default = (
         REGEN_DEFAULTS["fallback_species"] if natural else REGEN_DEFAULTS["plant_species"]
     )
-    return [Regeneration(
-        year=year,
-        species=str(params.get("regen_species", species_default)),
-        trees_per_acre=total_tpa,
-        **shared,
-    )]
+    return (Regeneration(year=year, species=str(species_default),
+                         trees_per_acre=total_tpa, **shared),)
 
 
-def _no_regen(params: dict) -> list[Regeneration]:
-    return []
-
-
-def _clearcut_regen(params: dict) -> list[Regeneration]:
-    return _regen_after(int(params["year"]), params, default_mode="natural")
-
-
-def _plantation_regen(params: dict) -> list[Regeneration]:
-    return _regen_after(int(params["clearcut_year"]), params, default_mode="plant")
-
-
-REGEN_BUILDERS = {
-    "no_management": _no_regen,
-    "clearcut": _clearcut_regen,
-    "thin_from_below": _no_regen,
-    # A repeated thin is still a partial entry — residual stocking carries the stand, so
-    # there is nothing to re-initialize from a fixed list.
-    "thin_from_below_repeated": _no_regen,
-    "selection_harvest": _no_regen,
-    "plantation_rotation": _plantation_regen,
-}
-
-
-def build_regeneration(regime: str, params: dict) -> list[Regeneration]:
-    """Return the regeneration records for a regime, ordered by year."""
-    if regime not in REGEN_BUILDERS:
-        raise ValueError(f"unknown regime {regime!r}; choices: {sorted(REGEN_BUILDERS)}")
-    return sorted(REGEN_BUILDERS[regime](params), key=lambda r: r.year)
-
-
-def render_estab_block(regen: list[Regeneration]) -> str:
+def render_estab_block(regen: Sequence[Regeneration]) -> str:
     """Render the `Estab` … `End` packet holding the regeneration records.
 
     `Estab` field 1 is the *date of disturbance* (esin.f: ``IDSDAT=IFIX(ARRAY(1))``). We use
@@ -509,10 +396,8 @@ def render_keyfile(
     stand_id: str,
     stand_cn: str,
     regime: str,
-    params: dict | None = None,
+    operations: Sequence[Operation] = (),
     *,
-    thins: list[ThinDBH] | None = None,
-    regen: list[Regeneration] | None = None,
     mgmt_id: str = "A001",
     inv_year: int = DEFAULT_INV_YEAR,
     cycle_years: int = DEFAULT_CYCLE_YEARS,
@@ -523,30 +408,19 @@ def render_keyfile(
     tree_table: str = "FVS_TreeInit_Plot",
     sp_label: str = "ARTEMIS",
 ) -> str:
-    """Render a complete single-stand FVS keyfile for the given regime.
+    """Render a complete single-stand FVS keyfile for already-resolved operations.
 
-    This is a low-level keyword renderer without stand-age context. Production callers
-    resolve age eligibility through regime_assignment or regime_library first; explicit
-    event lists, saved parameters and experimental policies do not acquire that guard
-    merely by being rendered here. See docs/harvest-eligibility.html.
+    ``regime`` is only the label written into the title and `StdIdent`. This is a
+    low-level keyword renderer without stand-age context. Production callers resolve
+    operations, and with them age eligibility, through `regime_assignment` first;
+    explicit event lists and experimental policies do not acquire that guard merely by
+    being rendered here. See docs/harvest-eligibility.html.
 
-    ``thins`` overrides the built-in builders, so a caller that assembled its operations
-    elsewhere — `pipeline.s4_fvs.regime_library`, which reads them from
-    `config/regimes.yaml` — can reuse this scaffolding without a Python builder per
-    regime. When omitted, ``regime``/``params`` drive the built-in `REGIMES` table.
-
-    A caller supplying its own ``thins`` also owns regeneration: the regime name is then
-    a label from another library, so there is no `REGEN_BUILDERS` entry to consult and
-    nothing is guessed. Pass ``regen`` to attach an `Estab` packet in that case.
+    Every cut renders as a `ThinDBH` record, in the order given, followed by one `Estab`
+    packet for each operation that regenerates.
     """
-    params = params or {}
-    if thins is None:
-        thins = build_thins(regime, params)
-        regen = build_regeneration(regime, params) if regen is None else regen
-    blocks = [t.render() for t in thins]
-    estab = render_estab_block(regen or [])
-    if estab:
-        blocks.append(estab)
+    blocks = [op.cut.render() for op in operations]
+    blocks += [render_estab_block(op.regeneration) for op in operations if op.regeneration]
     return _KEYFILE.format(
         stand_id=stand_id, stand_cn=stand_cn, regime=regime, mgmt_id=mgmt_id,
         schedule_block=render_schedule_block(inv_year, cycle_years, num_cycle),

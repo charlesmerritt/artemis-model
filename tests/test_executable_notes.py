@@ -71,17 +71,18 @@ def test_missing_restart_evidence_fails_command(monkeypatch, tmp_path, capsys, s
     assert "restart evidence" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("corruption", ["template", "regen_slot", "harvest"])
+@pytest.mark.parametrize("corruption", ["prescription_id", "regen_slot", "operations"])
 def test_riparian_management_fails_command(monkeypatch, corruption):
     # Isolate the policy guard: mutated assignment can also break a usage doctest.
     monkeypatch.setattr(check.doctest, "testmod", lambda *a, **k: doctest.TestResults(0, 0))
-    if corruption == "harvest":
-        monkeypatch.setattr(check.regime_templates, "build_thins", lambda *a, **k: [object()])
-    else:
-        original = check.regime_assignment.assign_prescription
-        value = "clearcut" if corruption == "template" else "planted_pine"
-        monkeypatch.setattr(
-            check.regime_assignment, "assign_prescription",
-            lambda *a, **k: replace(original(*a, **k), **{corruption: value}),
-        )
+    original = check.regime_assignment.assign_prescription
+    value = {
+        "prescription_id": "hardwood_clearcut_regen",
+        "regen_slot": "planted_pine",
+        "operations": (check.regime_templates.Operation(check.regime_templates.ThinDBH(2027, 1.0)),),
+    }[corruption]
+    monkeypatch.setattr(
+        check.regime_assignment, "assign_prescription",
+        lambda *a, **k: replace(original(*a, **k), **{corruption: value}),
+    )
     assert check.main([]) == 1

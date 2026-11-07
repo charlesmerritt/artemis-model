@@ -35,7 +35,7 @@ from pipeline.harvest_eligibility import (
 )
 from pipeline.s3_management.owner_classes import load_ownership_policy
 from pipeline.s4_fvs.regime_templates import (
-    DEFAULT_INV_YEAR, DEFAULT_CYCLE_YEARS, DEFAULT_NUM_CYCLE, ThinDBH,
+    DEFAULT_INV_YEAR, DEFAULT_CYCLE_YEARS, DEFAULT_NUM_CYCLE, Operation, ThinDBH,
 )
 from pipeline.s4_fvs.regime_templates import render_keyfile as _render_keyfile
 
@@ -172,14 +172,19 @@ def render_keyfile(
     thins, notes = _resolve_thins(
         regime, inv_year, library, stand_age, harvest_eligibility, cycle, horizon,
     )
-    if notes and kwargs.get("regen"):
+    regen = tuple(kwargs.pop("regen", None) or ())
+    if notes and regen:
         raise ValueError("harvest eligibility changed the schedule: supplied regeneration "
                          "must be resolved against the final harvest years")
     for note in notes:
         warnings.warn(f"{regime}: {note}", UserWarning, stacklevel=2)
+    # Supplied regeneration follows the last operation, the regime's terminal harvest.
+    operations = [Operation(t) for t in thins]
+    if operations and regen:
+        operations[-1] = Operation(operations[-1].cut, regen)
     keyfile = _render_keyfile(
         stand_id=stand_id, stand_cn=stand_cn, regime=regime,
-        thins=thins, inv_year=inv_year, **kwargs,
+        operations=operations, inv_year=inv_year, **kwargs,
     )
     return "".join(f"* {note}\n" for note in notes) + keyfile
 

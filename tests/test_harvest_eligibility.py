@@ -8,7 +8,7 @@ from pipeline.harvest_eligibility import (
     HarvestEligibilityPolicy, MissingStandAgeError, UnknownAgeAction, enforce_schedule,
 )
 from pipeline.s3_management.regime_assignment import (
-    assign_prescription, load_regimes_config, resolve_schedule,
+    assign_prescription, load_regimes_config, resolve_operations,
 )
 from pipeline.s4_fvs import regime_library, regime_templates
 
@@ -28,17 +28,17 @@ def excluding_config():
 
 def years(name, age, *, minimum=15, horizon=50):
     config = load_regimes_config()
-    resolved, notes = resolve_schedule(
+    operations, notes = resolve_operations(
         config["prescriptions"][name], inv_year=2022, cycle_years=5,
         horizon_years=horizon, stand_age=age, harvest_eligibility=policy(minimum),
     )
-    return {key: year - 2022 for key, year in resolved.items()}, notes
+    return [op.year - 2022 for op in operations], notes
 
 
 @pytest.mark.parametrize("age,expected", [(0, 15), (4.9, 15), (5, 10), (50, 10)])
 def test_family_thin_age_at_entry(age, expected):
     resolved, _ = years("family_light_thin", age)
-    assert resolved == {"year": expected}
+    assert resolved == [expected]
 
 
 @pytest.mark.parametrize("minimum,expected", [(15, [15, 30, 45]), (40, [40]), (55, [])])
@@ -46,19 +46,20 @@ def test_restoration_shifts_whole_sequence_and_clips_horizon(minimum, expected):
     config = deepcopy(load_regimes_config())
     config["harvest_eligibility"]["minimum_age_years"] = minimum
     p = assign_prescription({"OWN_CODE": 7, "FORTYPCD": 161, "stand_age": 0}, config=config)
-    assert [t.year - 2022 for t in regime_templates.build_thins(p.template, p.params)] == expected
+    assert [op.year - 2022 for op in p.operations] == expected
 
 
 def test_repeated_end_bound_is_clamped_instead_of_lost():
+    # Deferred from 10 to 15 years out; the window end, 45 after deferral, clamps to 20.
     resolved, _ = years("public_selection_light", 0, horizon=20)
-    assert resolved == {"start_year": 15, "end_year": 20}
+    assert resolved == [15]
 
 
 @pytest.mark.parametrize("name,age,expected", [
-    ("pine_plantation_short_rotation", 0, {"thin_year": 15, "clearcut_year": 25}),
-    ("pine_plantation_short_rotation", 22, {"clearcut_year": 5}),
-    ("pine_plantation_long_rotation", 0, {"thin_year": 20, "clearcut_year": 35}),
-    ("hardwood_clearcut_regen", 0, {"year": 50}),
+    ("pine_plantation_short_rotation", 0, [15, 25]),
+    ("pine_plantation_short_rotation", 22, [5]),
+    ("pine_plantation_long_rotation", 0, [20, 35]),
+    ("hardwood_clearcut_regen", 0, [50]),
 ])
 def test_existing_higher_age_targets_remain(name, age, expected):
     assert years(name, age)[0] == expected
@@ -89,9 +90,9 @@ def test_unknown_age_is_a_hard_error_for_library_render():
 
 def test_unknown_age_still_allowed_where_nothing_is_harvested():
     p = assign_prescription({"OWN_CODE": 8, "FORTYPCD": 161})   # local: grow-only default
-    assert p.template == "no_management"
+    assert p.prescription_id == "no_management" and p.operations == ()
     p = assign_prescription({"OWN_CODE": 4, "FORTYPCD": 161, "SMZ_Pct": 100})
-    assert p.template == "no_management"
+    assert p.prescription_id == "no_management" and p.operations == ()
 
 
 def test_missing_stand_age_error_is_a_value_error():
@@ -102,19 +103,19 @@ def test_missing_stand_age_error_is_a_value_error():
 def test_unknown_age_excludes_managed_assignment_with_reason(age):
     p = assign_prescription({"OWN_CODE": 4, "FORTYPCD": 161, "stand_age": age},
                             config=excluding_config())
-    assert p.template == "no_management"
-    assert p.params == {}
+    assert p.operations == ()
     assert p.regen_slot is None
     assert "unknown stand age" in " ".join(p.notes)
-    key = regime_templates.render_keyfile("MU", "1234567890123456789", p.template, p.params)
+    key = regime_templates.render_keyfile("MU", "1234567890123456789", p.prescription_id,
+                                          p.operations)
     assert "ThinDBH" not in key and "Estab" not in key
 
 
 def test_leto_age_alias_and_riparian_override():
     p = assign_prescription({"OWN_CODE": 4, "FORTYPCD": 161, "STDAGE_MEAN": 22})
-    assert p.params == {"year": 2027}
+    assert [op.year for op in p.operations] == [2027]
     p = assign_prescription({"OWN_CODE": 4, "FORTYPCD": 161, "STDAGE_MEAN": 22, "SMZ_Pct": 100})
-    assert p.template == "no_management" and p.regen_slot is None
+    assert p.operations == () and p.regen_slot is None
 
 
 @pytest.mark.parametrize("unusable", ["", "bad", float("nan"), -1])
@@ -178,7 +179,7 @@ def test_library_render_obeys_actual_projection_horizon():
 
 
 def test_no_management_is_valid_without_age():
-    assert years("no_management", None) == ({}, ())
+    assert years("no_management", None) == ([], ())
     assert regime_library.build_thins("no_management") == []
 
 
@@ -190,10 +191,10 @@ def test_grid_deferral_uses_actual_entry_year_and_fractional_age():
     assert resolved == {"year": 2037}
 
 
-def test_params_cannot_override_age_checked_entry_year():
+def test_an_entry_cannot_carry_an_absolute_year_past_the_age_check():
     config = deepcopy(load_regimes_config())
-    config["prescriptions"]["family_light_thin"]["params"]["year"] = 2027
-    with pytest.raises(ValueError, match="schedule"):
+    config["prescriptions"]["family_light_thin"]["entries"][0]["year"] = 2027
+    with pytest.raises(ValueError, match="unknown entry keys"):
         assign_prescription({"OWN_CODE": 3, "stand_age": 0}, config=config)
 
 

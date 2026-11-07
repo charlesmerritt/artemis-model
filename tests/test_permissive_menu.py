@@ -13,11 +13,11 @@ OWNERS = ["family", "corporate", "tribal", "federal", "state", "local", "unknown
 BRANCHES = ["pine", "hardwood", "other"]
 
 
-def _rotation_years(config: dict, name: str) -> int | None:
-    spec = config["prescriptions"][name]
-    if spec["template"] not in {"clearcut", "plantation_rotation"}:
-        return None
-    return spec["schedule"]["rotation_years"]
+def _rotation_years(config: dict, name: str) -> float | None:
+    """The rotation age: the stand age at which the prescription's regeneration harvest falls."""
+    ages = [e["at"] for e in config["prescriptions"][name]["entries"]
+            if e["kind"] == "regeneration_harvest" and e["anchor"] == "stand_age"]
+    return min(ages, default=None)
 
 
 @pytest.mark.parametrize("owner", OWNERS)
@@ -36,8 +36,9 @@ def test_every_owner_and_type_has_a_short_and_a_long_clearcut_rotation(owner, br
 @pytest.mark.parametrize("branch", BRANCHES)
 def test_every_owner_and_type_may_thin(owner, branch):
     config = load_regimes_config()
-    templates = {config["prescriptions"][p]["template"] for p in eligible_prescriptions(owner, branch)}
-    assert templates & {"thin_from_below", "thin_from_below_repeated"}
+    kinds = {e["kind"] for p in eligible_prescriptions(owner, branch)
+             for e in config["prescriptions"][p]["entries"]}
+    assert "commercial_thin" in kinds
 
 
 @pytest.mark.parametrize("owner", OWNERS)

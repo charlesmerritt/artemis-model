@@ -84,25 +84,8 @@ verification:
 # --------------------------------------------------------------------------------
 defaults:
 
-  # Silvicultural intensity per prescription family. Used when a regime's params do not
-  # override them; config/management_regimes.yaml normally does.
-  # STATUS: conventional working values, not calibrated against Florida practice.
-  regimes:
-    thin_from_below:
-      proportion: 0.35        # fraction of TPA removed below max_dbh
-      max_dbh: 8.0            # inches; upper bound of the thinned DBH window
-    thin_from_below_repeated:
-      proportion: 0.30        # lighter than the single entry — it comes back around
-      max_dbh: 10.0           # inches
-      interval: 15            # years between entries
-      window_years: 30        # default end_year offset when none is given
-    selection_harvest:
-      proportion: 0.20        # light proportional entry, repeated
-      interval: 10            # years between entries
-      window_years: 30        # default end_year offset when none is given
-    plantation_rotation:
-      thin_proportion: 0.40   # commercial thin intensity
-      thin_max_dbh: 8.0       # inches
+  # Harvest intensities are not defaulted here: every entry in
+  # config/management_regimes.yaml states its own proportion and DBH window.
 
   regeneration:
     # Species regeneration follows Diaz et al. (2015) — docs/references/. They replaced the
