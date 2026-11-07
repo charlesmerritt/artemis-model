@@ -1,0 +1,4 @@
+work/
+work_*.log
+__pycache__/
+outputs/deck/frames/*.png
