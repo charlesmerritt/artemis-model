@@ -35,6 +35,7 @@ import pandas as pd
 
 from pipeline.ids import as_id_series
 from pipeline.s3_management.regime_assignment import (
+    GROW_ONLY_UNIT_CLASSES,
     assign_prescription,
     eligible_prescriptions,
     load_regimes_config,
@@ -333,7 +334,7 @@ def enumerate_library(policy: LibraryPolicy, stands: pd.DataFrame, sdi: dict,
     cols: dict[str, list[str]] = {c: [] for c in ("unit_id", "PLT_CN", "prescription",
                                                   "base_prescription", "run_hash")}
     for s in stands.itertuples(index=False):
-        regimes = (["no_management"] if s.unit_class == "riparian"
+        regimes = (["no_management"] if s.unit_class in GROW_ONLY_UNIT_CLASSES
                    else regimes_for(policy, config, s.owner_class, s.forest_branch))
         for prescription in regimes:
             for label, h in runs_for(s.PLT_CN, prescription):

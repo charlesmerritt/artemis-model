@@ -115,6 +115,31 @@ def test_riparian_speckle_never_joins_a_managed_unit():
     assert _qa(result)["speckle_kept"] == 1
 
 
+def test_a_managed_speckle_with_only_a_non_timberland_neighbour_becomes_grow_only():
+    units = _layer(_unit(1, 0, 0, 10, 10, seg=1, unit_class="non_timberland"),
+                   _unit(2, 10, 0, 2, 2, seg=2))
+    result = _merge(units, _traits(s1=(0.0, 982), s2=(0.0, 161)))
+    assert list(result.units["unit_class"]) == ["non_timberland"]
+    assert _qa(result)["merged_non_timberland"] == 1
+    assert _qa(result)["grow_only_acres"] == pytest.approx(units["Acres"].iloc[1], abs=1e-4)
+
+
+def test_non_timberland_speckle_never_joins_a_managed_unit():
+    units = _layer(_unit(1, 0, 0, 10, 10, seg=1),
+                   _unit(2, 10, 0, 2, 2, seg=2, unit_class="non_timberland"))
+    result = _merge(units, _traits(s1=(0.0, 161), s2=(0.0, 982)))
+    assert list(result.units["unit_class"]) == ["managed", "non_timberland"]
+    assert _qa(result)["speckle_kept"] == 1
+
+
+def test_a_managed_speckle_tries_riparian_before_non_timberland():
+    units = _layer(_unit(1, 0, 0, 10, 10, seg=1, unit_class="non_timberland"),
+                   _unit(2, 10, 0, 2, 2, seg=2),
+                   _unit(3, 12, 0, 10, 10, seg=3, unit_class="riparian"))
+    result = _merge(units, _traits(s1=(0.0, 161), s2=(0.0, 161), s3=(3.0, 503)))
+    assert _qa(result)["merged_riparian"] == 1 and _qa(result)["merged_non_timberland"] == 0
+
+
 def test_a_young_speckle_joins_young_land_not_the_mature_neighbour_it_shares_more_edge_with():
     units = _layer(
         _unit(1, 0, 0, 10, 10, seg=1),                           # mature: four shared edges

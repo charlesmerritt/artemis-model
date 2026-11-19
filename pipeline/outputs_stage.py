@@ -74,6 +74,7 @@ from pipeline.ids import as_id_series
 from pipeline.leto_stage import COUNTY_DIR, PARENT_STANDS, UNITS_GPKG, UNITS_LAYER
 from pipeline.leto_riparian import SQUARE_METERS_PER_ACRE
 from pipeline.run import CYCLES, LIBRARY, PLAN
+from pipeline.s3_management.regime_assignment import GROW_ONLY_UNIT_CLASSES
 from pipeline.s4_fvs import trajectory_library as tl
 from pipeline.s4_fvs.regime_templates import FIELD_WIDTH
 from pipeline.spatial_ref import assert_project_crs, snap_transform
@@ -279,13 +280,14 @@ def trajectory_table(run_dir: Path, cycles: int) -> pd.DataFrame:
 
 
 def check_riparian(table: pd.DataFrame) -> None:
-    """No riparian unit thins, clearcuts or removes volume in any cycle."""
-    riparian = table["unit_class"] == "riparian"
+    """No grow-only unit (riparian or non-timberland) thins, clearcuts or removes volume."""
+    riparian = table["unit_class"].isin(GROW_ONLY_UNIT_CLASSES)
     bad = riparian & ((table["activity"] != Activity.NONE.label)
                       | (table["removed_merch_cuft_per_ac"] > 0))
     if bad.any():
         units = sorted(table.loc[bad, "unit_id"].unique())
-        raise RiparianActivity(f"{len(units)} riparian units are managed: {units[:10]}")
+        raise RiparianActivity(f"{len(units)} grow-only units (riparian or non_timberland) "
+                               f"are managed: {units[:10]}")
 
 
 # ── QA tables ──────────────────────────────────────────────────────────────────────────

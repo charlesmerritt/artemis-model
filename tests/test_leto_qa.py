@@ -139,12 +139,23 @@ def test_a_donor_plot_missing_from_the_fia_extract_is_listed_with_its_exact_plt_
 
     with sqlite3.connect(world["region"] / "fia_extract.db") as con:     # its FVS rows stay
         con.execute("DELETE FROM COND WHERE PLT_CN = ?", (PLOT_22,))
-    _run(world, BETA)
+    _run(world, BETA, settings=fixture._with_eligibility("all_forest"))   # ADR 0006: timberland stops
 
     missing = _table(world, "donor_plots_missing.csv")
     assert missing["PLT_CN"].tolist() == [PLOT_22]                     # 19 digits, intact
     assert (missing["county_fips"] == BETA).all() and missing["cells"].item() > 0
     assert _table(world, "donor_qa.csv").set_index("scope").loc[BETA, "plots_missing_from_fia"] == 1
+
+
+def test_under_the_timberland_rule_a_donor_plot_missing_from_the_fia_extract_stops_the_run(world):
+    import sqlite3
+    from pipeline.timberland import MissingTimberlandPlots
+
+    with sqlite3.connect(world["region"] / "fia_extract.db") as con:
+        con.execute("DELETE FROM COND WHERE PLT_CN = ?", (PLOT_22,))
+
+    with pytest.raises(MissingTimberlandPlots, match=PLOT_22):
+        _run(world, BETA)
 
 
 def test_timings_and_peak_memory_are_recorded_per_county(world):
@@ -281,3 +292,11 @@ def test_a_stopwatch_times_each_step_since_the_last():
     assert list(timings) == ["one", "two"] and all(s >= 0 for s in timings.values())
     assert clock.total() >= sum(timings.values())
 
+
+
+def test_the_unit_class_map_has_a_legend_entry_for_every_unit_class():
+    from pipeline.leto_speckle import UnitClass
+    from pipeline.s3_management.regime_assignment import GROW_ONLY_UNIT_CLASSES
+
+    assert set(UnitClass) <= set(leto_qa.UNIT_CLASS_LEGEND)
+    assert GROW_ONLY_UNIT_CLASSES == {UnitClass.RIPARIAN, UnitClass.NON_TIMBERLAND}
