@@ -1,7 +1,64 @@
 # Statewide harvest scheduling, one county at a time
 
 Status: **adopted** (2026-11-19; drafted 2026-11-16). Tracked as GitHub issues (see §8). Extends `pipeline/s3_management/annealer.py`;
-it does not replace it.
+it does not replace it. **Amendment A (§0) is proposed, not adopted.** It follows from the
+NRUM data findings in §3.2.
+
+## 0. Amendment A (proposed 2026-11-19): partition by FIA survey unit
+
+The TPO county x owner cells exist (§3.2), but in Florida they are each **county total x
+its FIA survey unit's owner shares**. Every county in a survey unit carries the same owner
+split. So a county's owner-group target is not a county measurement:
+
+- Hamilton and Union are assigned 2.86% National Forest in 2022, though Osceola NF lies in
+  Baker and Columbia.
+- A county landscape with no NF land cannot reach its NF cell at all.
+
+What the data does measure is a **county total** (mills report the county of origin), and an
+**owner-group total per survey unit**. Scoring exactly those two:
+
+    cost = sum over counties c in the unit, cycles t of   f(v[c,t],   T_county[c])
+         + sum over owner groups g,        cycles t of   f(v[u,g,t], T_unit[u,g])
+
+Every term is contained in one survey unit, and survey units are unions of whole counties.
+So the problem separates **by survey unit** exactly, by the same argument as §2, one level up.
+
+Changes from the adopted design if accepted:
+
+| § | adopted | amended |
+|---|---|---|
+| 1, 2 | partition by county; (county, owner group) cells | partition by survey unit; county totals + (unit, owner group) |
+| 3.1 | one row per (county, owner group) | rows at two levels, with a `level` enum: `county` (all owners) and `survey_unit` (per owner group) |
+| 6 | `--partition none\|county` | `--partition none\|survey_unit`; seeds `hash(base_seed, statecd, unitcd)`; resume per unit |
+| 7.1 | two-county toy equals the sum of the county objectives | two-unit toy equals the sum of the unit objectives |
+| 8.2 | FL5 cells by IPF | FL5 is wholly inside the Northeast unit (§3.2): FL5 county totals + FL5's prorated owner totals, which is today's marginal objective |
+
+What stays: counties remain the unit of work for `leto` and `library`; the cost-form enum
+(§5.1), the zero-target floor (§5.2), the merge and reconciliation (§6.3), and the PAD-US
+split (§3.3 q3).
+
+Cost: Florida becomes 4 scheduling jobs rather than 67. The Northeast unit (21 counties, 60%
+of 2022 roundwood) is about 5x FL5. FL5 scheduled 49,363 units in 49 min wall with 11
+parallel restarts at cooling 0.98 (`experiments/2026-11-09_fl5-acceptance/outputs/summary.json`),
+so the largest unit should run in hours per restart, overnight on local hardware.
+
+Fallback if a unit is too large: keep `--partition county` with cells from IPF. Seed the
+IPF with each county's own attainable volume by owner group, so cells are zero where a
+county has no land in that group. Rake to the county totals and the unit's owner totals.
+
+A throwaway prototype (2026-11-19, not kept) took a 9-unit toy
+survey unit to its exact optimum under all three objectives. Results (chi-squared;
+relative-squared picks the same plans):
+
+- **Adopted cells:** cut no National Forest or Other public at all (0 vs targets of 74 and
+  37), because one NF clearcut (80–100) overshoots Baker's 32 cell by more than it costs to
+  miss it. Baker's 2027–32 total was 0 vs 160.
+- **Amendment A:** NF 80/100 vs 74, Other public 50/40 vs 37, and county totals held.
+- **Fallback IPF cells:** fixed NF, but cut no Other public. Its cells (~18) are smaller than
+  any one clearcut (40–50).
+
+So **the fallback fails wherever a cell is smaller than a single cut**, a weakness the
+adopted cells share. Only Amendment A pools small owner groups across counties.
 
 ## 1. The idea in one paragraph
 
@@ -53,20 +110,95 @@ A tidy table, `config/tpo_targets_<state>.csv` (or parquet):
 | `cuft_per_year` | roundwood output, county of origin |
 | `source`, `source_table` | provenance |
 
-### 3.2 Open questions on the data (verify before writing a parser)
+### 3.2 What the current workbook holds (checked 2026-11-19)
 
-1. **Does the source really cross county by owner group?** The current workbook gives county
-   totals and owner-group totals for the five-county aggregate: two marginals, not cells.
-   Check the 2022 Florida TPO release (TPO Online / the RPA TPO database) for a true county
-   x ownership table.
-   - **If yes:** use the cells directly.
-   - **If no:** derive cells by iterative proportional fitting (IPF/raking). Seed with
+`Harvest_level_guidance_from_TPO_reports_1999-2024.xlsx` (sha256 `a90c2b77…93cc7`) is
+the file `config/tpo_targets.yaml` was parsed from. It was compiled from the TPO interactive
+reporting tool (research.fs.usda.gov, timber-products-output-tpo-interactive-reporting-tool):
+
+| sheet | rows | columns | split by |
+|---|---|---|---|
+| `ByOwnerGroup` | 16 survey years, 1999–2024 (biennial to 2017, then annual) | Federal (NF), Other public, Private, Total | softwood / hardwood / total; thousand cuft and tons |
+| `ByCounty` | the same years | Baker, Columbia, Hamilton, Suwanee, Union, Total | total only; thousand cuft and tons |
+
+What that means:
+
+- **No county x owner group cells.** The owner split exists only for the five-county total.
+- **Private is not split** into forest industry and non-industrial private.
+- **Five counties only.** A statewide run needs a new pull from the TPO tool. It is not a
+  re-parse of this file.
+- **The two sheets cover the same volume.** Their year totals agree to rounding (2022: 68,072
+  vs 68,073 thousand cuft), so they are consistent margins to rake to.
+- Over 2013–2024 the pilot's owner shares are about 2.6% Federal (NF), 5.8% Other public, and
+  91.6% Private.
+
+#### The NRUM data download: the statewide source (checked 2026-11-19)
+
+The interactive tool is a Tableau Public viz (`public.tableau.com/views/TPOREPORTINGTOOL`).
+- Its tables are by county x product x species (Table 5) and by ownership x product
+  (Table 6). None crosses county with ownership.
+- It has no CSV export, and it sits behind bot protection.
+
+The same data comes as flat files from the NRUM data download (a public Box share). Florida's
+files, 1997–2024, are mirrored on R2 at `r2:artemis-r2/data/TPO_NRUM_Data_Download/`, with the
+data dictionary, `SOURCE.md` and `SHA256SUMS`.
+
+- **`County Production`** is long format: `COUNTYCD` (FIPS) x `OWNCD` x `SPGRPCD` x
+  `REMCLASSCD` x `SOURCECD` x `PRODCD`, with `MCFVOL` in **thousand** cubic feet. The
+  dictionary says "cubic feet", but the values match the workbook's thousand-cuft figures.
+- **It reproduces the workbook.** 2022 roundwood (`REMCLASSCD = 1`, all sources) for Baker
+  (12,815) and Columbia (13,488) matches exactly.
+  - Hamilton, Suwannee and Union differ by up to 17% (Hamilton: 11,150 vs 13,375).
+  - The owner groups also differ (NF: 1,833 vs 2,287).
+  - The tool may carry later refinements than the download. NRUM is the documented,
+    versioned source, so it is the source of truth; the difference is recorded, not
+    reconciled.
+- **Owner codes:** 1 National Forest, 2 Other Public, 3 Forest Industry, 4 Other Private.
+  - In `County Production`, 3 is folded into 4 for confidentiality.
+  - `State Production` keeps it: 22,399 MCF of Florida's 2022 private roundwood, 5.8%.
+  - So there is no county-level industry / family split, only a state-level report.
+- **County owner shares are a survey-unit proration.** The dictionary: "In the East,
+  ownership is not one of the data variables normally collected during TPO studies," so
+  county volumes "have been prorated into ownership classes based on average annual removals
+  data" from FIA.
+  - Measured: in 2013 and in 2022, Florida's counties collapse to exactly **four** owner-share
+    vectors. These are its four FIA survey units:
+
+    | unit (2022) | counties | 2022 roundwood MCF | NF / Other public / Private |
+    |---|--:|--:|---|
+    | Northeast (incl. all of FL5) | 21 | 266,565 | 2.86 / 8.57 / 88.57 % |
+    | Northwest (Panhandle) | 16 | 163,056 | 0.38 / 12.04 / 87.58 % |
+    | Central | 16 | 16,794 | 0 / 49.57 / 50.43 % |
+    | South | 3 | 1,603 | 0 / 4.33 / 95.67 % |
+
+  - The shares are unstable across inventories. For example, Central's NF share was 14.5% in
+    2013 and 0 in 2022. That is another reason to average over years (q2).
+  - Take the county-to-unit map from the FIADB `COUNTY` table (`UNITCD`), not from the shares.
+    The share clustering is the test that the map is right.
+- **Sources.** Roundwood is 60.5% growing-stock sawtimber (`SOURCECD 1`), 33.6% growing-stock
+  poletimber (2), and 5.9% non-growing stock (3). The workbook's "all products" figure
+  includes source 3. FVS merchantable removals are closer to sources 1+2 (q4).
+
+### 3.3 Open questions on the data (verify before writing a parser)
+
+1. **Can the TPO tool cross county by owner group?** **Answered: yes in form, no in
+   substance** (§3.2). The cells exist, but they are county totals x survey-unit shares. See
+   Amendment A (§0) for the proposed response. Under the adopted design, the IPF fallback
+   below still applies, with survey-unit owner totals as its owner margin.
+   - Original fallback: derive cells by iterative proportional fitting (IPF/raking). Seed with
      FIADB EVALID removals by county x `OWNGRPCD` (the full FIADB is on R2), and rake to the
-     county totals and the state owner-group totals. Record `derivation = ipf` per row.
-2. **Single year (2022) or an average?** Florida's annual volumes carry storm salvage
-   (Hurricane Michael in 2018, in the Panhandle). One year can be atypical for a county. We
-   could keep `2022` as a scenario key and default to a multi-year average. Either way, the
-   scheduler must never pick a period silently (it already enforces that).
+     county totals and the owner-group totals. Record `derivation = ipf` per row.
+2. **Single year (2022) or an average? Answered by the workbook: an average.**
+   - County volumes swing hard from year to year: over 2013–2024 the coefficient of variation
+     is 0.14 (Union) to 0.31 (Columbia).
+   - 2022 is atypical: 0.88 of the 2013–2024 mean for the five counties, from 0.68 (Columbia)
+     to 1.12 (Baker). A 2022-only target would ask Columbia for a third less than its recent
+     normal.
+   - Default: `2013_2024`, as `config/projection.yaml` already sets. Keep `2022` as a named
+     scenario, and require a period to be named: the scheduler must never pick one silently
+     (it already enforces that).
+   - Averaging over years matters more as cells get smaller, since a county x owner group cell
+     varies more than either total.
 3. **Does "Other public" include non-NF federal land?** It probably does. Statewide this stops
    being immaterial (`known_limitations.federal_non_nf`): Eglin AFB, Tyndall, Avon Park, and
    the national wildlife refuges are federal but not National Forest, and Eglin runs a real
@@ -78,8 +210,17 @@ A tidy table, `config/tpo_targets_<state>.csv` (or parquet):
    check should compare county TPO output with FIA removals for the same years, and the
    ratio should be reported. If it is far from 1 and consistent, apply it as a declared
    `utilisation_factor` in config, never inline.
+   - The download makes part of this a selection, not a factor. Declare the `SOURCECD` set
+     the target counts as an enum: `all_sources` (today's workbook) or `growing_stock`
+     (sources 1+2, 94% of the volume). Keep the utilisation check for the rest.
 5. **Does the sum of the county cells equal the state total?** TPO can suppress or leave
    volume unattributed. Store the state rows too, so the gap is a known quantity.
+   - 2022: county roundwood by owner sums exactly to `State Production`'s (NF 8,243; Other
+     Public 50,871; Private 388,904 = Forest Industry 22,399 + Private 366,505).
+   - DOE residential fuelwood (`REMCLASSCD 4`) is statewide only (`COUNTYCD 0`), and is
+     excluded.
+   - In 2022, 56 of the 67 counties have roundwood rows. A county with no row has a target
+     of 0, not a missing one.
 
 ## 4. Decision space
 
@@ -195,7 +336,7 @@ Requirements:
 2. **FL5, cell targets** (IPF from the workbook marginals and FIA removals), with
    `chi_squared`.
 3. **One full Florida county** outside FL5 with a federal non-NF holding (Okaloosa for Eglin),
-   after the PAD-US split (section 3.2, question 3).
+   after the PAD-US split (section 3.3, question 3).
 4. **Florida, all 67 counties:** review the reconciliation and the unreachable cells.
 5. **Another state:** only the target table and the ownership split are new.
 

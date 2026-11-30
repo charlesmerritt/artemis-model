@@ -39,6 +39,12 @@ A multipart unit spans several parent stands (`SEG_IDS`; the `segments` layer of
 `management_units.gpkg` has each piece). Combine donor weights per unit
 (`leto_proximity.unit_weights`), never by joining the units layer's `SEG_ID` to parent weights.
 
+### TPO county x owner volumes are a survey-unit proration, not a county measurement
+NRUM `County Production` (`r2:artemis-r2/data/TPO_NRUM_Data_Download/`) carries `OWNCD` per
+county. In the East, though, each county's owner split is its FIA survey unit's, from FIA
+removals: Florida has four share vectors, one per unit. Never score a county's owner groups
+against it. `MCFVOL` is thousand cuft. See `docs/architecture/statewide-scheduling.md` §0, §3.2.
+
 ### Mutation runs require successful collection and a fresh cache
 After collection fails or tests change, rebuild the `mutants/` workspace before measuring.
 `scripts/quality.py mutate` can exit successfully with an undefined score after failure;

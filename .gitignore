@@ -23,6 +23,8 @@ data/r2_cache/
 # Region inputs region_prep builds per state (fia_extract.db, hydrography.gpkg): rebuilt
 # from the FIADB and NHD, kept on R2, never in git (and never Git LFS)
 data/regions/
+# Pipeline run folders (LETO, schedules): large, regenerable, kept local or on R2
+data/runs/
 # An experiment's working data; commit its code, README and small outputs only
 experiments/*/work/
 # Experiments whose code is on a local-only branch (experiment/fl5-leto-stands): only
