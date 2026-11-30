@@ -38,7 +38,9 @@ non-timberland piece is unit class
 `non_timberland`: it grows, it takes only `no_management`, and it never counts toward harvest.
 Where a piece is both riparian and non-timberland, riparian wins. A speckle follows the riparian
 rule: a non-timberland speckle never joins a managed unit, and a managed speckle may join a
-non-timberland one as a last resort.
+non-timberland one as a last resort. Since both only grow, a riparian or non-timberland speckle
+may join the other grow-only class, and a non-timberland speckle that still cannot merge is
+kept, not deleted (#187): it is real forest, and no merge makes it harvestable.
 
 The rule is a config policy, `forest_eligibility: all_forest | timberland`, set to `timberland`
 for new runs. `all_forest` reproduces runs made before this ADR.

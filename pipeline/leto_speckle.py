@@ -10,9 +10,13 @@ default, merges it into the first neighbour that qualifies, in :class:`SpeckleSt
 3. ``riparian``: for a managed speckle only, a riparian neighbour (it becomes grow-only);
 4. ``non_timberland``: for a managed speckle only, a non-timberland neighbour (grow-only too,
    ADR 0006); a non-timberland speckle, like a riparian one, never joins managed land;
-5. otherwise nothing takes it: :attr:`SpeckleAction.MERGE_DELETE`, the default, deletes it
+5. ``grow_only``: for a grow-only speckle only, a neighbour of the other grow-only class
+   (riparian into non-timberland, or non-timberland into riparian; #187): both only grow;
+6. otherwise nothing takes it: :attr:`SpeckleAction.MERGE_DELETE`, the default, deletes it
    (no allowed neighbour: an isolated patch, a corner-only contact, riparian speckle beside
-   managed land only), and :attr:`SpeckleAction.MERGE` keeps it.
+   managed land only), and :attr:`SpeckleAction.MERGE` keeps it. Non-timberland speckle is
+   never deleted, under either action (#187): it is real forest that merging cannot make
+   harvestable, so it stays as a unit under the minimum area.
 
 Within a step the neighbour with the lowest ``force_merge`` cost wins
 (:func:`pipeline.leto_ca.merge_small_segments`): the weighted squared differences of the two
@@ -71,6 +75,7 @@ class SpeckleStep(StrEnum):
     OTHER_OWNER = "other_owner"
     RIPARIAN = "riparian"
     NON_TIMBERLAND = "non_timberland"         # a managed speckle into non-timberland (ADR 0006)
+    GROW_ONLY = "grow_only"                   # a grow-only speckle into the other grow-only class
 
 
 STEPS = tuple(SpeckleStep)
@@ -159,6 +164,9 @@ class _Merger:
             return same_class and self.owner[nb] == self.owner[src]
         if step is SpeckleStep.OTHER_OWNER:
             return same_class and self.owner[nb] != self.owner[src]
+        if step is SpeckleStep.GROW_ONLY:
+            return (self.unit_class[src] != UnitClass.MANAGED
+                    and self.unit_class[nb] != UnitClass.MANAGED and not same_class)
         grow_only = UnitClass(step.value)              # RIPARIAN or NON_TIMBERLAND
         return self.unit_class[src] == UnitClass.MANAGED and self.unit_class[nb] == grow_only
 
@@ -301,7 +309,8 @@ def merge_speckle(units: gpd.GeoDataFrame, traits: pd.DataFrame, settings: Speck
     merged = _dissolve(units, root, merger.acres)
     deleted = none
     if settings.action is SpeckleAction.MERGE_DELETE:
-        left = (merged["owner_class"] != MASKED) & (merged["Acres"] < minimum)
+        left = ((merged["owner_class"] != MASKED) & (merged["Acres"] < minimum)
+                & (merged["unit_class"] != UnitClass.NON_TIMBERLAND))
         merged, deleted = merged[~left].reset_index(drop=True), merged[left].reset_index(drop=True)
     return SpeckleResult(merged, _qa(units, merged, deleted, merger, minimum), deleted,
                          _receiver(units, root, deleted))

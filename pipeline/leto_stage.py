@@ -54,7 +54,8 @@ county's cells are read, so no parent stand crosses it. In order:
    TreeMap value; a unit of one parent stand runs on that parent's largest.
 8. **Speckle merge** (:mod:`pipeline.leto_speckle`, ADR 0005): a unit under the region's
    minimum unit area, measured whole if multipart, joins a neighbour (same owner and class,
-   then same class, then, if managed, riparian), chosen by ``force_merge``'s cost on its
+   then same class, then, if managed, riparian or non-timberland, and, if grow-only, the other
+   grow-only class), chosen by ``force_merge``'s cost on its
    parent stands' traits weighted by acres (:func:`parent_traits`). It takes the receiver's
    row, so its representative plot and age; ``keep`` leaves LETO's units as they are.
 9. **The plot layout's FVS tables** (:func:`plot_inventory`), one stand per distinct
@@ -123,7 +124,8 @@ finished county (:func:`assemble`), in FIPS order:
 - ``qa/leto/speckle.csv``: per county, units and speckle before and after, merges and their
   acres by step, the managed acres turned grow-only, the speckle kept, and the acre drift
   per owner class (``owner_drift_acres_<class>``) that step 2 moves. Under ``merge_delete``
-  (the default) the speckle that could not merge is deleted: counted here and in
+  (the default) the speckle that could not merge is deleted, but for non-timberland speckle,
+  which is kept (#187): counted here and in
   ``area_accounting.csv`` (``deleted_speckle``, ``deleted_speckle_acres``), and in no layer.
 - the rest of ``qa/leto/`` (:func:`pipeline.leto_qa.write_report`): acres by county × owner
   class × unit class, size distributions, donor QA, riparian acres by buffer source, timings
