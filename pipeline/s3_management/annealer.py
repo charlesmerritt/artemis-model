@@ -847,6 +847,30 @@ def effective_move_probabilities(move_weights: dict) -> dict[str, float]:
     return {k: v / total for k, v in mw.items()}
 
 
+class StallRule(Enum):
+    """Which temperature levels count toward `stall_temperature_levels`.
+
+    ``always`` counts every level that finds no new best plan, which stops a search whose
+    calibrated start is so hot that it wanders above a good seed and never beats it (FL's
+    Central and South survey units stopped after 21 levels this way). ``when_frozen`` counts
+    only levels that accept fewer than `frozen_accept_rate` of their proposals, so the search
+    cools to where it can improve before the stall rule can stop it. FL5's published plans
+    ran ``always``.
+    """
+    ALWAYS = "always"
+    WHEN_FROZEN = "when_frozen"
+
+
+def next_stall_count(stalls: int, improved: bool, accept_rate: float, rule: StallRule,
+                     frozen_rate: float) -> int:
+    """The stall count after one temperature level."""
+    if improved:
+        return 0
+    if rule is StallRule.WHEN_FROZEN and accept_rate >= frozen_rate:
+        return stalls
+    return stalls + 1
+
+
 def calibrate_t0(land: Landscape, obj: Objective, choice: list[int],
                  rng: random.Random, accept_rate: float, samples: int = 4000) -> float:
     """T0 such that `accept_rate` of worsening moves are accepted (§6).
@@ -891,6 +915,8 @@ def anneal(land: Landscape, obj: Objective, cfg: dict, seed: int,
     iters = int(a["iterations_per_temperature"]) * land.n
     t_min = float(a["min_temperature"])
     stall_limit = int(a["stall_temperature_levels"])
+    stall_rule = StallRule(a.get("stall_rule", StallRule.ALWAYS.value))
+    frozen_rate = float(a.get("frozen_accept_rate", 0.1))
 
     # §6 move mixture. `block` needs adjacency components, which this landscape cannot
     # supply, so its weight is redistributed over the two moves that remain well defined.
@@ -902,6 +928,7 @@ def anneal(land: Landscape, obj: Objective, cfg: dict, seed: int,
     levels, stalls, accepted, proposed = 0, 0, 0, 0
     while temp > t_min and stalls < stall_limit:
         improved = False
+        level_accepted = accepted
         for _ in range(iters):
             proposed += 1
             if rng.random() < p_single:
@@ -945,7 +972,8 @@ def anneal(land: Landscape, obj: Objective, cfg: dict, seed: int,
                 best, best_choice = cur, list(choice)
                 improved = True
         levels += 1
-        stalls = 0 if improved else stalls + 1
+        stalls = next_stall_count(stalls, improved, (accepted - level_accepted) / iters,
+                                  stall_rule, frozen_rate)
         temp *= alpha
         # `cur` is carried forward by summing ~10^5 incremental deltas per temperature
         # level, and the period-swap move applies, rejects and reverses a delta in place.

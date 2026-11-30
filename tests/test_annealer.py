@@ -252,3 +252,24 @@ def test_the_landscape_keys_counties_by_fips_and_takes_the_owner_group_override(
     assert land.owners == ["Other public", "Private"]
     plan = A.plan_frame(land, [0, 0], stands)
     assert plan["owner_group"].tolist() == ["Other public", "Private"]
+
+
+def test_the_stall_counter_under_each_rule():
+    always, frozen = A.StallRule.ALWAYS, A.StallRule.WHEN_FROZEN
+    # An improving level always resets the count.
+    assert A.next_stall_count(5, improved=True, accept_rate=0.01, rule=frozen, frozen_rate=0.1) == 0
+    assert A.next_stall_count(5, improved=True, accept_rate=0.9, rule=always, frozen_rate=0.1) == 0
+    # `always` counts every level without a new best, hot or not (FL5's published plans).
+    assert A.next_stall_count(5, improved=False, accept_rate=0.9, rule=always, frozen_rate=0.1) == 6
+    # `when_frozen` ignores levels still hot enough to accept many moves.
+    assert A.next_stall_count(5, improved=False, accept_rate=0.5, rule=frozen, frozen_rate=0.1) == 5
+    assert A.next_stall_count(5, improved=False, accept_rate=0.05, rule=frozen, frozen_rate=0.1) == 6
+
+
+def test_anneal_under_when_frozen_still_finds_the_zero_deviation_plan():
+    stands, library, cycles = _toy()
+    land = A.Landscape(stands, library, cycles, n_cycles=2)
+    cfg = _cfg()
+    cfg["anneal"] = {**cfg["anneal"], "stall_rule": "when_frozen", "frozen_accept_rate": 0.1}
+    res = A.anneal(land, A.Objective(land, _caps(), cfg), cfg, seed=7, initial=[0, 0])
+    assert res["choice"] == [1, 1] and res["objective"] == pytest.approx(0.0)
