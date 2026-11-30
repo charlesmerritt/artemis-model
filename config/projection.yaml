@@ -165,6 +165,11 @@ harvest:
       target_period: "2013_2024"     # explicit scenario; recent observed removals baseline
       hindcast_target_period: "pre_2015"  # excludes the 2015-2024 LCMS validation holdout
       dimensions: ["county", "owner_group"]
+      # How a (key, cycle) miss is priced: relative_squared | chi_squared | absolute_squared
+      # (pipeline/s3_management/annealer.CostForm, statewide-scheduling.md §5.1). FL5's
+      # published plans are relative_squared; the statewide schedule passes chi_squared.
+      cost_form: "relative_squared"
+      min_target_cuft: 50000.0       # per cycle; a smaller target is priced at this (§5.2)
       weight: 6.0
     - metric: "standing_volume"
       form: "maximize"

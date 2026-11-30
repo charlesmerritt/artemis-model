@@ -24,6 +24,7 @@ import multiprocessing as mp
 import random
 import time
 from array import array
+from enum import Enum
 from collections.abc import Collection
 from pathlib import Path
 
@@ -112,6 +113,40 @@ def owner_group(owner_class: str) -> str:
 # Configuration — read, never inferred
 # --------------------------------------------------------------------------------------
 
+class CostForm(Enum):
+    """How one (key, cycle) cell's miss is priced (`statewide-scheduling.md` §5.1).
+
+    Every form is ``((v - T) / s) ** 2``; only the scale ``s`` differs, so
+    ``relative_squared`` is bit-identical to the objective every schedule before it ran:
+
+    * ``relative_squared``: ``s = T``. Every cell weighs the same, whatever its size.
+    * ``chi_squared``: ``s = sqrt(T * T_dim)``, i.e. ``(v - T)^2 / T`` divided by the
+      dimension's total target ``T_dim`` (the sum of its keys' targets), so the term stays a
+      dimensionless fraction and the weights in `config/projection.yaml` keep their meaning.
+      A miss weighs by cell size; small cells cannot dominate.
+    * ``absolute_squared``: ``s = T_dim``. Only volume matters.
+
+    A target under ``min_target_cuft`` takes ``T = max(T, min_target_cuft)`` in ``s`` only
+    (§5.2): harvest there is penalised, never a division by zero.
+    """
+    RELATIVE_SQUARED = "relative_squared"
+    CHI_SQUARED = "chi_squared"
+    ABSOLUTE_SQUARED = "absolute_squared"
+
+    def scales(self, targets: list[float], floor: float) -> list[float]:
+        t_dim = sum(targets) or floor
+        out = []
+        for t in targets:
+            t = max(t, floor)
+            if self is CostForm.RELATIVE_SQUARED:
+                out.append(t)
+            elif self is CostForm.CHI_SQUARED:
+                out.append(math.sqrt(t * t_dim))
+            else:
+                out.append(t_dim)
+        return out
+
+
 def load_config() -> dict:
     cfg = yaml.safe_load(PROJECTION.read_text())
     harvest = cfg["harvest"]
@@ -129,6 +164,8 @@ def load_config() -> dict:
         "target_period": period,
         "dimensions": vol["dimensions"],
         "n_cycles": cfg["projection"]["n_cycles"],
+        "cost_form": CostForm(vol.get("cost_form", CostForm.RELATIVE_SQUARED.value)),
+        "min_target_cuft": float(vol.get("min_target_cuft", 1.0)),
     }
 
 
@@ -188,9 +225,13 @@ class Landscape:
     """
 
     def __init__(self, stands: pd.DataFrame, library: pd.DataFrame,
-                 cycles: pd.DataFrame, n_cycles: int, counties: Collection[str] | None = None):
-        """``counties`` are the TPO-spelled counties with a target; a stand elsewhere is
-        dropped and counted. ``None`` keeps every county the stands carry."""
+                 cycles: pd.DataFrame, n_cycles: int, counties: Collection[str] | None = None,
+                 county_col: str = "county"):
+        """``counties`` are the counties with a target, keyed as ``county_col`` gives them
+        (``county``: TPO-spelled names; ``county_fips``: FIPS); a stand elsewhere is dropped
+        and counted. ``None`` keeps every county the stands carry. A ``tpo_owner_group``
+        column, when present, is the stand's owner group (`federal_split`); otherwise the
+        ownership policy resolves it from ``owner_class``."""
         self.n_cycles = n_cycles
         cyc = cycles[cycles["cycle"].between(1, n_cycles)].copy()
 
@@ -224,15 +265,18 @@ class Landscape:
         self.dropped_options = 0
         self.dropped_option_keys: list[tuple[str, str]] = []
 
-        targeted = (set(counties) if counties is not None
-                    else {tpo_county(c) for c in stands["county"].unique()})
-        counties = sorted({tpo_county(c) for c in stands["county"].unique()} & targeted)
-        owners = sorted({owner_group(o) for o in stands["owner_class"].unique()})
+        key = (tpo_county if county_col == "county" else str)
+        county_of = [key(c) for c in stands[county_col]]
+        group_of = (list(stands["tpo_owner_group"]) if "tpo_owner_group" in stands
+                    else [owner_group(o) for o in stands["owner_class"]])
+        targeted = set(counties) if counties is not None else set(county_of)
+        counties = sorted(set(county_of) & targeted)
+        owners = sorted(set(group_of))
         self.counties, self.owners = counties, owners
         cix = {k: i for i, k in enumerate(counties)}
         oix = {k: i for i, k in enumerate(owners)}
 
-        for row in stands.itertuples(index=False):
+        for row, county, group in zip(stands.itertuples(index=False), county_of, group_of):
             presc_list = by_stand.get(row.unit_id, [])
             plt = str(row.PLT_CN)
             opts, vols, stand_end = [], array("d"), array("d")
@@ -254,7 +298,7 @@ class Landscape:
                 continue
             # `owner_group` raises for a class the policy cannot resolve, rather than
             # dropping the stand: only an unmapped *county* is a silent exclusion here.
-            if tpo_county(row.county) not in cix:
+            if county not in cix:
                 self.dropped_no_trajectory += 1
                 continue
             self.stand_ids.append(row.unit_id)
@@ -268,8 +312,8 @@ class Landscape:
                     code_of_name[presc] = len(self.option_names)
                     self.option_names.append(presc)
                 self._code.append(code_of_name[presc])
-            self.county_ix.append(cix[tpo_county(row.county)])
-            self.owner_ix.append(oix[owner_group(row.owner_class)])
+            self.county_ix.append(cix[county])
+            self.owner_ix.append(oix[group])
             self.acres.append(float(row.acres))
             self.unit_class.append(row.unit_class)
 
@@ -364,6 +408,12 @@ class Objective:
 
         self.county_target = [caps[hs.COUNTY][k] for k in land.counties]
         self.owner_target = [caps[hs.OWNER][k] for k in land.owners]
+        self.cost_form = CostForm(cfg.get("cost_form", CostForm.RELATIVE_SQUARED))
+        floor = float(cfg.get("min_target_cuft", 0.0))
+        if floor <= 0 and 0.0 in self.county_target + self.owner_target:
+            raise AssertionError("a zero target needs min_target_cuft > 0 (§5.2)")
+        self.county_scale = self.cost_form.scales(self.county_target, floor)
+        self.owner_scale = self.cost_form.scales(self.owner_target, floor)
         self.total_target = caps[hs.TOTAL][""]
 
         # Normaliser for the standing-volume term: the landscape's per-stand maximum.
@@ -392,14 +442,14 @@ class Objective:
     def _dim_cost(self) -> float:
         cost = 0.0
         if self.use_county:
-            for row, t in zip(self.county_v, self.county_target):
+            for row, t, s in zip(self.county_v, self.county_target, self.county_scale):
                 for v in row:
-                    d = (v - t) / t
+                    d = (v - t) / s
                     cost += d * d
         if self.use_owner:
-            for row, t in zip(self.owner_v, self.owner_target):
+            for row, t, s in zip(self.owner_v, self.owner_target, self.owner_scale):
                 for v in row:
-                    d = (v - t) / t
+                    d = (v - t) / s
                     cost += d * d
         return cost
 
@@ -416,6 +466,8 @@ class Objective:
         ov = self.owner_v[land.owner_ix[i]]
         ct = self.county_target[land.county_ix[i]]
         ot = self.owner_target[land.owner_ix[i]]
+        cs = self.county_scale[land.county_ix[i]]
+        os_ = self.owner_scale[land.owner_ix[i]]
 
         # Both aggregates are always maintained (violation_vector reports either), but only
         # the declared dimensions are scored.
@@ -426,12 +478,12 @@ class Objective:
                 continue
             if self.use_county:
                 a, b = cv[c], cv[c] + dv
-                before += ((a - ct) / ct) ** 2
-                after += ((b - ct) / ct) ** 2
+                before += ((a - ct) / cs) ** 2
+                after += ((b - ct) / cs) ** 2
             if self.use_owner:
                 a, b = ov[c], ov[c] + dv
-                before += ((a - ot) / ot) ** 2
-                after += ((b - ot) / ot) ** 2
+                before += ((a - ot) / os_) ** 2
+                after += ((b - ot) / os_) ** 2
         d_standing = land.standing_of(i, new_k) - land.standing_of(i, old_k)
         delta = (self.w_vol * (after - before)
                  - self.w_standing * (d_standing / self.standing_max))
@@ -462,7 +514,8 @@ class Objective:
                                  "calendar_year": INV_YEAR + c * CYCLE_YEARS,
                                  "volume_cuft": v, "target_cuft": t,
                                  "deviation_cuft": v - t,
-                                 "deviation_pct": 100.0 * (v - t) / t})
+                                 "deviation_pct": (100.0 * (v - t) / t if t
+                                                   else float("nan"))})
         return pd.DataFrame(rows)
 
     def attainable_envelope(self) -> pd.DataFrame:
@@ -508,7 +561,8 @@ class Objective:
                         "min_attainable_cuft": lo_row[c], "max_attainable_cuft": hi_row[c],
                         "target_cuft": t,
                         "target_within_envelope": bool(lo_row[c] <= t <= hi_row[c]),
-                        "max_as_pct_of_target": 100.0 * hi_row[c] / t,
+                        "max_as_pct_of_target": (100.0 * hi_row[c] / t if t
+                                                 else float("nan")),
                     })
         return pd.DataFrame(rows)
 
@@ -549,14 +603,14 @@ class Objective:
         cost = 0.0
         active = []
         if self.use_county:
-            active.append((c_min, c_max, self.county_target))
+            active.append((c_min, c_max, self.county_target, self.county_scale))
         if self.use_owner:
-            active.append((o_min, o_max, self.owner_target))
-        for mins, maxs, targets in active:
-            for lo_row, hi_row, t in zip(mins, maxs, targets):
+            active.append((o_min, o_max, self.owner_target, self.owner_scale))
+        for mins, maxs, targets, scales in active:
+            for lo_row, hi_row, t, s in zip(mins, maxs, targets, scales):
                 for lo, hi in zip(lo_row, hi_row):
                     gap = max(0.0, t - hi, lo - t)
-                    cost += (gap / t) ** 2
+                    cost += (gap / s) ** 2
         best_standing = sum(max(s) for s in land.standing)
         bound = self.w_vol * cost - self.w_standing * (best_standing / self.standing_max)
         return bound, "per-cycle per-dimension interval relaxation"
@@ -685,8 +739,8 @@ def greedy_seed(land: Landscape, stands: pd.DataFrame, caps: dict) -> list[int]:
         for c, v in enumerate(vols, start=1):
             if v > 0:
                 rows.append({"unit_id": sid, "cycle": c, "removable_volume": v,
-                             hs.COUNTY: tpo_county(stands_county(stands, sid)),
-                             hs.OWNER: owner_group(stands_owner(stands, sid)),
+                             hs.COUNTY: land.counties[land.county_ix[i]],
+                             hs.OWNER: land.owners[land.owner_ix[i]],
                              "stand_age": stands_age(stands, sid)})
     if not rows:
         raise AssertionError(
@@ -944,7 +998,7 @@ def plan_frame(land: Landscape, choice: list[int], stands: pd.DataFrame) -> pd.D
             "timing_offset_years": offset,
             "county": a["county"],
             "owner_class": a["owner_class"],
-            "owner_group": owner_group(a["owner_class"]),
+            "owner_group": land.owners[land.owner_ix[i]],
             "unit_class": land.unit_class[i],
             "acres": land.acres[i],
             "library_size": len(land.options[i]),
@@ -979,7 +1033,8 @@ def evenflow_cost(viol: pd.DataFrame) -> float:
 # --------------------------------------------------------------------------------------
 
 def build_landscape(stands: pd.DataFrame, library: pd.DataFrame, cycles: pd.DataFrame,
-                    cfg: dict, caps: dict) -> tuple[Landscape, Objective, list[int]]:
+                    cfg: dict, caps: dict, county_col: str = "county",
+                    ) -> tuple[Landscape, Objective, list[int]]:
     """Join `trajectory_library` options to their runs' cycles; fail on a lost stand.
 
     ``library`` is `enumerate_library`'s frame (``unit_id``, ``PLT_CN``, ``prescription``,
@@ -989,7 +1044,7 @@ def build_landscape(stands: pd.DataFrame, library: pd.DataFrame, cycles: pd.Data
     runs = library.drop_duplicates(["PLT_CN", "prescription"])[["PLT_CN", "prescription", "run_hash"]]
     cyc = runs.merge(cycles, on=["run_hash", "PLT_CN"], how="inner")
     land = Landscape(stands, library[["unit_id", "prescription"]], cyc, cfg["n_cycles"],
-                     counties=caps[hs.COUNTY].keys())
+                     counties=caps[hs.COUNTY].keys(), county_col=county_col)
     rip = land.verify_riparian_structural()
     if not rip["structurally_enforced"]:
         raise AssertionError(f"riparian stands with a cutting option: {rip}")

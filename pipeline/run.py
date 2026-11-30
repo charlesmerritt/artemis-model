@@ -5,6 +5,9 @@ The ARTEMIS runner: a run directory's stands, through the trajectory library, to
                                            [--layout plot|leto]
     uv run python -m pipeline.run library  <run_dir> [--workers N] [--layout plot|leto]
     uv run python -m pipeline.run schedule <run_dir> [--restarts N] [--workers N]
+                                           [--partition none|survey_unit --targets <csv>
+                                            [--unit U ...]] [--cost-form F]
+    uv run python -m pipeline.run schedule-merge <run_dir> --targets <csv>
     uv run python -m pipeline.run outputs  <run_dir> [--rasters all|activity|vegetation|none]
                                                      [--qa full|tables|none] [--grid <raster>]
 
@@ -47,6 +50,7 @@ import pandas as pd
 from pipeline.ids import as_id_series
 from pipeline.s3_management import annealer
 from pipeline.s4_fvs import trajectory_library as tl
+from pipeline.schedule_partition import Partition
 
 STANDS = "stands.csv"
 FVS_DATA = "FVS_Data.db"
@@ -122,12 +126,20 @@ def build_library(run_dir: Path, workers: int, layout: InventoryLayout, fvs_bin:
     tl.run_fvs(keyfiles, plt_of, paths, workers)
 
 
-def schedule(run_dir: Path, restarts: int, workers: int, cooling: float) -> dict:
+def schedule_config(cooling: float, cost_form: str | None) -> dict:
+    cfg = annealer.load_config()
+    cfg["anneal"] = {**cfg["anneal"], "cooling_factor": cooling}
+    if cost_form is not None:
+        cfg["cost_form"] = annealer.CostForm(cost_form)
+    return cfg
+
+
+def schedule(run_dir: Path, restarts: int, workers: int, cooling: float,
+             cost_form: str | None = None) -> dict:
     stands = read_stands(run_dir)
     library = pd.read_csv(run_dir / LIBRARY, dtype=ID_DTYPES)
     cycles = pd.read_csv(run_dir / CYCLES, dtype={"PLT_CN": str})
-    cfg = annealer.load_config()
-    cfg["anneal"] = {**cfg["anneal"], "cooling_factor": cooling}
+    cfg = schedule_config(cooling, cost_form)
     caps = annealer.tpo_caps(cfg["target_period"])
 
     land, obj, greedy = annealer.build_landscape(stands, library, cycles, cfg, caps)
@@ -149,7 +161,7 @@ def schedule(run_dir: Path, restarts: int, workers: int, cooling: float) -> dict
         "options_per_stand": sum(map(len, land.options)) / land.n,
         "best_seed": best["seed"], "objective_best": best["objective"],
         "objective_greedy": greedy_objective, "evenflow_cost": annealer.evenflow_cost(viol),
-        "target_period": cfg["target_period"],
+        "target_period": cfg["target_period"], "cost_form": cfg["cost_form"].value,
     }
     (run_dir / SUMMARY).write_text(json.dumps(summary, indent=2))
     log.info("plan: objective %.4f (greedy %.4f), even-flow cost %.4f over %d stands",
@@ -238,6 +250,21 @@ def main(argv: list[str] | None = None) -> None:
     sch.add_argument("--restarts", type=int, default=11)
     sch.add_argument("--workers", type=int, default=11)
     sch.add_argument("--cooling", type=float, default=COOLING)
+    sch.add_argument("--partition", type=Partition, default=Partition.NONE,
+                     choices=list(Partition), metavar="{none,survey_unit}",
+                     help="one landscape (none, FL5's config/tpo_targets.yaml) or one per FIA "
+                          "survey unit against --targets (Amendment A)")
+    sch.add_argument("--targets", type=Path, default=None,
+                     help="the tidy TPO target table, e.g. config/tpo_targets_fl.csv")
+    sch.add_argument("--unit", nargs="+", default=None, metavar="UNITCD",
+                     help="survey units to schedule; default: every unit with stands")
+    sch.add_argument("--cost-form", default=None,
+                     choices=[f.value for f in annealer.CostForm],
+                     help="default: harvest_volume.cost_form in config/projection.yaml")
+
+    mrg = stages.add_parser("schedule-merge", help="merge survey-unit plans into the state's")
+    mrg.add_argument("run_dir", type=Path)
+    mrg.add_argument("--targets", type=Path, required=True)
 
     out = stages.add_parser("outputs", help="the plan's trajectory table, per-timestep maps and QA")
     out.add_argument("run_dir", type=Path)
@@ -261,8 +288,19 @@ def main(argv: list[str] | None = None) -> None:
         from pipeline import outputs_stage as stage
         stage.run_outputs(args.run_dir, rasters=stage.RasterSet(args.rasters),
                           qa=stage.QaLevel(args.qa), grid=args.grid)
+    elif args.stage == "schedule-merge":
+        from pipeline import schedule_partition as sp
+        from pipeline.s3_management.tpo_nrum import Period
+        sp.merge(args.run_dir, args.targets, Period(annealer.load_config()["target_period"]))
+    elif args.partition is Partition.SURVEY_UNIT:
+        from pipeline import schedule_partition as sp
+        if args.targets is None:
+            parser.error("--partition survey_unit needs --targets")
+        sp.schedule_survey_units(args.run_dir, args.targets,
+                                 schedule_config(args.cooling, args.cost_form),
+                                 args.restarts, args.workers, args.unit)
     else:
-        schedule(args.run_dir, args.restarts, args.workers, args.cooling)
+        schedule(args.run_dir, args.restarts, args.workers, args.cooling, args.cost_form)
 
 
 if __name__ == "__main__":
