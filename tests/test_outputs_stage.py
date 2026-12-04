@@ -418,3 +418,20 @@ def test_units_without_a_plan_are_listed_in_the_qa_report(run_dir):
     unplanned = pd.read_csv(run_dir / os_.QA_DIR / os_.UNPLANNED_QA, dtype={"unit_id": str})
     assert unplanned["unit_id"].tolist() == ["12003-5"]
     assert unplanned["owner_class"].tolist() == ["masked"]
+
+
+def test_owner_targets_read_a_single_landscape_deviation_file(tmp_path):
+    pd.DataFrame({"dimension": ["county", "owner_group"], "key": ["Baker", "Private"],
+                  "cycle": [1, 1], "target_cuft": [5.0, 7.0]}).to_csv(
+        tmp_path / run.DEVIATION, index=False)
+    out = os_.owner_targets(tmp_path)
+    assert out.to_dict("records") == [{"owner_group": "Private", "cycle": 1, "target_cuft": 7.0}]
+
+
+def test_owner_targets_read_the_state_rows_of_a_merged_deviation_file(tmp_path):
+    pd.DataFrame({"level": ["county", "survey_unit_owner_group", "state_owner_group"],
+                  "owner_group": [None, "Private", "Private"], "survey_unit": [None, "1", None],
+                  "cycle": [1, 1, 1], "target_cuft": [5.0, 3.0, 7.0]}).to_csv(
+        tmp_path / run.DEVIATION, index=False)
+    out = os_.owner_targets(tmp_path)
+    assert out.to_dict("records") == [{"owner_group": "Private", "cycle": 1, "target_cuft": 7.0}]
