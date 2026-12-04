@@ -27,7 +27,7 @@ GIT_ENV = {
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
-                          text=True, env={**os.environ, **GIT_ENV}).stdout.strip()
+                          text=True, env=changes.git_env(**GIT_ENV)).stdout.strip()
 
 
 def _commit(repo: Path, subject: str, files: dict[str, str | None]) -> str:
@@ -171,3 +171,20 @@ def test_the_parity_record_pins_the_same_upstream_commit_as_the_script():
     assert pinned is not None
     assert changes.PIN.startswith(pinned.group(1))
     assert len(changes.PIN) == 40
+
+
+def test_git_ignores_the_repository_a_calling_hook_names(tmp_path, monkeypatch):
+    """A git hook exports GIT_DIR and GIT_INDEX_FILE for its own repository. Running the suite
+    from pre-commit must not commit the fake upstream onto the branch being committed."""
+    host = tmp_path / "host"
+    subprocess.run(["git", "init", "-q", str(host)], check=True, capture_output=True,
+                   env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+    monkeypatch.setenv("GIT_DIR", str(host / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(host / ".git" / "index"))
+    repo = tmp_path / "Leto"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _commit(repo, "Pinned state", {"README.md": "LETO\n"})
+
+    assert changes._git(repo, "log", "--format=%s").strip() == "Pinned state"
+    assert not (host / ".git" / "index").exists()
