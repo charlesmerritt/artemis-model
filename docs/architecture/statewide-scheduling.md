@@ -160,7 +160,7 @@ The interactive tool is a Tableau Public viz (`public.tableau.com/views/TPOREPOR
 - It has no CSV export, and it sits behind bot protection.
 
 The same data comes as flat files from the NRUM data download (a public Box share). Florida's
-files, 1997–2024, are mirrored on R2 at `r2:artemis-r2/data/TPO_NRUM_Data_Download/`, with the
+files, 1997–2024, are mirrored on R2 at `r2:artemis-r2/data/sources/tpo/TPO_NRUM_Data_Download/`, with the
 data dictionary, `SOURCE.md` and `SHA256SUMS`.
 
 - **`County Production`** is long format: `COUNTYCD` (FIPS) x `OWNCD` x `SPGRPCD` x

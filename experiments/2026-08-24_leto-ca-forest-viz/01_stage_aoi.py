@@ -104,7 +104,7 @@ def five_county_union(paths) -> tuple[tuple[float, float, float, float], "object
     if paths.counties_gpkg.exists():
         union = gpd.read_file(paths.counties_gpkg)
     else:
-        rclone_copy_dir("county_p010g.shp_nt00934/", COUNTIES_SHP.parent)
+        rclone_copy_dir("sources/boundaries/county_p010g.shp_nt00934/", COUNTIES_SHP.parent)
         counties = gpd.read_file(COUNTIES_SHP)
         pilot = counties[counties["ADMIN_FIPS"].isin(PILOT_COUNTY_FIPS)]
         if len(pilot) != len(PILOT_COUNTY_FIPS):
@@ -124,7 +124,7 @@ def clip_rasters(bounds_4269, paths) -> None:
     from rasterio.windows import Window, from_bounds
 
     b5070 = transform_bounds("EPSG:4269", "EPSG:5070", *bounds_4269)
-    with rasterio.open("/vsis3/artemis-r2/data/TreeMap-2022/Data/TreeMap2022_CONUS.tif") as src:
+    with rasterio.open("/vsis3/artemis-r2/data/sources/treemap/TreeMap-2022/Data/TreeMap2022_CONUS.tif") as src:
         w = from_bounds(*b5070, src.transform)
         win = Window(math.floor(w.col_off), math.floor(w.row_off),
                      math.ceil(w.width), math.ceil(w.height))
@@ -139,7 +139,7 @@ def clip_rasters(bounds_4269, paths) -> None:
           f"{int((tm != profile['nodata']).sum()):,} forested")
 
     own = np.full(tm.shape, OWNERSHIP_NODATA, dtype=np.uint8)
-    with rasterio.open("/vsis3/artemis-r2/data/RDS-2025-0045/Data/US_forest_ownership.tif") as osrc:
+    with rasterio.open("/vsis3/artemis-r2/data/sources/ownership/RDS-2025-0045/Data/US_forest_ownership.tif") as osrc:
         ob = transform_bounds("EPSG:5070", "EPSG:4269",
                               tr.c, tr.f + tr.e * tm.shape[0],
                               tr.c + tr.a * tm.shape[1], tr.f)
@@ -189,11 +189,11 @@ def main() -> None:
     SHARED_STAGE_ROOT.mkdir(parents=True, exist_ok=True)
     configure_gdal_s3_env()
 
-    rclone_copyto("TreeMap-2022/Data/TreeMap2022_CONUS.tif.vat.dbf", TREEMAP_VAT_DBF)
-    rclone_copyto("Lowe_TreeMap_Chaz/output/FIA_5county_consolidated.db", FIA_DB)
+    rclone_copyto("sources/treemap/TreeMap-2022/Data/TreeMap2022_CONUS.tif.vat.dbf", TREEMAP_VAT_DBF)
+    rclone_copyto("legacy/Lowe_TreeMap_Chaz/output/FIA_5county_consolidated.db", FIA_DB)
 
     streams_zip = SHARED_STAGE_ROOT / "FL_5_Co_Streams.zip"
-    rclone_copyto("FL_5_Co_Streams.zip", streams_zip)
+    rclone_copyto("legacy/FL_5_Co_Streams.zip", streams_zip)
     if not STREAMS_SHP.exists():
         with zipfile.ZipFile(streams_zip) as zf:
             zf.extractall(SHARED_STAGE_ROOT / "FL_5_Co_Streams")

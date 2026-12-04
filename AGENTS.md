@@ -2,7 +2,7 @@
 
 ## Data access
 Data may be available on an external hard drive under /mnt/d/ symlinked to data on the work laptop, otherwise it is available in Cloudflare R2.
-The entire FIADB is on R2 (`artemis-r2/data/SQLite_FIADB_ENTIRE/`, 70.7 GB): fetch it into
+The entire FIADB is on R2 (`artemis-r2/data/sources/fia/SQLite_FIADB_ENTIRE/`, 70.7 GB): fetch it into
 `data/r2_cache/` (see `config/data_paths.yaml`) rather than building region inputs from the
 five-county consolidated DB, which ADR 0004 rules out.
 
@@ -40,7 +40,7 @@ A multipart unit spans several parent stands (`SEG_IDS`; the `segments` layer of
 (`leto_proximity.unit_weights`), never by joining the units layer's `SEG_ID` to parent weights.
 
 ### TPO county x owner volumes are a survey-unit proration, not a county measurement
-NRUM `County Production` (`r2:artemis-r2/data/TPO_NRUM_Data_Download/`) carries `OWNCD` per
+NRUM `County Production` (`r2:artemis-r2/data/sources/tpo/TPO_NRUM_Data_Download/`) carries `OWNCD` per
 county. In the East, though, each county's owner split is its FIA survey unit's, from FIA
 removals: Florida has four share vectors, one per unit. Never score a county's owner groups
 against it. `MCFVOL` is thousand cuft. See `docs/architecture/statewide-scheduling.md` §0, §3.2.

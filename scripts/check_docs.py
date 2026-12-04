@@ -52,6 +52,7 @@ MARKDOWN_BUDGET = {
     "docs/adr/0003-dated-stand-age-and-young-plots.md": (101, "record"),  # accepted decision, 2026-09-28; supersedes 0002; 75->91 2026-10-12 amendment (#87, #88), 91->101 2026-11-09 amendment (ADR 0004)
     "docs/adr/0004-leto-stage-per-county-plot-layout.md": (45, "record"),  # accepted decision, 2026-11-09
     "docs/adr/0005-speckle-merges-after-leto.md": (45, "record"),  # accepted decision, 2026-11-09
+    "docs/adr/0006-r2-bucket-layout-by-role.md": (64, "record"),  # accepted decision, 2026-12-04
     "docs/config-policy.md": (427, "convert"),                # -> policy deck
     "docs/ownership-regimes.md": (183, "convert"),            # -> policy deck (per-class regime tables)
     "docs/research/leto-vs-boundary-overlay.md": (120, "record"),      # dated comparison record
