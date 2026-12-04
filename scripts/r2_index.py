@@ -16,7 +16,8 @@ config/data_paths.yaml declares a path inside it (the config key is printed
 alongside), and otherwise it is grouped by whether anything in the repo mentions
 it at all.
 
-Usage:
+Usage (rclone reads the R2 keys from the environment, so export .env first):
+    set -a; . ./.env; set +a
     uv run python scripts/r2_index.py            # rewrite data/index.md
     uv run python scripts/r2_index.py --check    # exit 1 if it would change
 """
@@ -320,7 +321,6 @@ def main() -> int:
                         help="report drift and exit 1 instead of writing")
     args = parser.parse_args()
 
-    data_access.load_dotenv()
     cfg = load_config()
     root = bucket_root(cfg)
     names, root_files = top_level(root)
