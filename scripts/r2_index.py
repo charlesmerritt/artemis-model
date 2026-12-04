@@ -137,6 +137,10 @@ GROUPS = {
 }
 
 
+# Themes catalogued as one row rather than one per item: LANDFIRE is 37 products and years.
+ROLLED_UP = {"sources/landfire"}
+
+
 def item_of(rel: str) -> str:
     """The catalog row a bucket path (relative to the prefix) belongs to.
 
@@ -146,12 +150,16 @@ def item_of(rel: str) -> str:
     'sources/fvs/FVS_SpeciesCrosswalk.xls'
     >>> item_of("Artemis_data/runs/x/leto.json")
     'Artemis_data'
+    >>> item_of("sources/landfire/LF2001_Dist01_CONUS/Tif/a.tif")
+    'sources/landfire'
     >>> item_of("BarkNet 1.0 (Part 1 of 4).zip")
     'BarkNet 1.0 (Part 1 of 4).zip'
     """
     parts = rel.split("/")
     if parts[0] not in GROUPS:
         return parts[0]
+    if "/".join(parts[:2]) in ROLLED_UP:
+        return "/".join(parts[:2])
     depth = GROUPS[parts[0]][0] + 1
     return "/".join(parts[:depth])
 
@@ -246,8 +254,13 @@ def render(folders: list[Folder], cfg: dict) -> tuple[str, list[str]]:
     moves = retired.get("moves", {})
     todos: list[str] = []
 
-    total_objects = sum(f.count for f in folders)
-    total_bytes = sum(f.total for f in folders)
+    def top(f: Folder) -> str:
+        return f.name.split("/")[0]
+
+    live = [f for f in folders if top(f) not in moves]
+    total_objects = sum(f.count for f in live)
+    total_bytes = sum(f.total for f in live)
+    retired_bytes = sum(f.total for f in folders if top(f) in moves)
 
     def describe(name: str) -> str:
         # The leaf fallback carries prose across a move into a group (ADR 0006).
@@ -264,14 +277,12 @@ def render(folders: list[Folder], cfg: dict) -> tuple[str, list[str]]:
             out.append(f"| `{f.name}` | {gb(f.total)} | {f.count:,} | {describe(f.name)} | {key} |")
         return out
 
-    def top(f: Folder) -> str:
-        return f.name.split("/")[0]
-
     lines = [
         f"# R2 bucket index — `{bucket_root(cfg)}`",
         "",
         f"**{total_objects:,} objects, {total_bytes / 1e9:,.0f} GB**, grouped by role "
-        "([ADR 0006](../docs/adr/0006-r2-bucket-layout-by-role.md)). A declared",
+        "([ADR 0006](../docs/adr/0006-r2-bucket-layout-by-role.md)), plus "
+        f"{retired_bytes / 1e9:,.0f} GB of retired copies. A declared",
         f"`{cfg['drive']}/<folder>` path is found through `r2.renames` in",
         "[`config/data_paths.yaml`](../config/data_paths.yaml) (table at the end), whose header has",
         "the access commands; `pipeline/data_access.py` resolves it against the drive, then here.",

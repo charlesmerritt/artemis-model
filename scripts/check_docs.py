@@ -46,7 +46,7 @@ MARKDOWN_BUDGET = {
     "CLAUDE.md": (1, "keep"),                                 # @AGENTS.md
     "CONTEXT.md": (124, "keep"),                               # the project vocabulary; raised 64->93 2026-09-28 for the raster-repair terms (ADR 0003), 93->100 2026-10-12 for age source and young-plot library, 100->124 2026-11-09 for the initial-state terms (ADR 0004, 0005)
     "README.md": (119, "keep"),
-    "data/index.md": (122, "generated"),                      # scripts/r2_index.py; regrew 2026-09-14 (+6 rows)
+    "data/index.md": (245, "generated"),                      # scripts/r2_index.py; 2026-12-04 grouped by role (ADR 0006), +drive-to-bucket and retired tables
     "docs/adr/0001-ruderal-grassland-clean-slate.md": (36, "record"),  # accepted decision, 2026-09-13
     "docs/adr/0002-scaled-nearest-neighbour-establishment.md": (93, "record"),  # accepted decision, 2026-09-28
     "docs/adr/0003-dated-stand-age-and-young-plots.md": (101, "record"),  # accepted decision, 2026-09-28; supersedes 0002; 75->91 2026-10-12 amendment (#87, #88), 91->101 2026-11-09 amendment (ADR 0004)
