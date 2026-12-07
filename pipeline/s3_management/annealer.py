@@ -32,7 +32,7 @@ import yaml
 
 from pipeline.s3_management import harvest_scheduler as hs
 from pipeline.s3_management.owner_classes import load_ownership_policy, tpo_group_for
-from pipeline.s3_management.regime_assignment import assign_prescription
+from pipeline.s3_management.regime_assignment import GROW_ONLY_UNIT_CLASSES, assign_prescription
 
 log = logging.getLogger("anneal")
 
@@ -314,15 +314,18 @@ class Landscape:
         return max(self._end[first:first + self.n_options[i]])
 
     def verify_riparian_structural(self) -> dict:
-        """§3 rule 2: a riparian stand's library must be exactly {no_management}."""
+        """§3 rule 2: a grow-only stand's library (riparian, non-timberland) must be exactly
+        {no_management}."""
         bad = []
         for i in range(self.n):
-            if self.unit_class[i] != "riparian":
+            if self.unit_class[i] not in GROW_ONLY_UNIT_CLASSES:
                 continue
             if self.options[i] != ["no_management"]:
                 bad.append(self.stand_ids[i])
         rip = sum(1 for u in self.unit_class if u == "riparian")
-        return {"riparian_stands": rip, "with_a_cutting_option": len(bad),
+        non_timber = sum(1 for u in self.unit_class if u == "non_timberland")
+        return {"riparian_stands": rip, "non_timberland_stands": non_timber,
+                "with_a_cutting_option": len(bad),
                 "structurally_enforced": not bad}
 
 
@@ -600,7 +603,7 @@ def default_prescriptions(stands: pd.DataFrame) -> dict[str, str]:
     """
     out, mismatched = {}, 0
     for row in stands.itertuples(index=False):
-        riparian = row.unit_class == "riparian"
+        riparian = row.unit_class in GROW_ONLY_UNIT_CLASSES     # the override's no_management
         unit = {"OWN_CODE": row.OWN_CODE, "FORTYPCD": row.FORTYPCD,
                 "stand_age": row.stand_age,
                 "SMZ_Pct": 100.0 if riparian else 0.0}

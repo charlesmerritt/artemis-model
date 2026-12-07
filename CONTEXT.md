@@ -13,9 +13,24 @@ The land that carries one management decision: one or more pieces LETO gives one
 _Avoid_: Stand (FVS's word for the same object; use it only when naming an FVS input)
 
 **Owner class**:
-One of the seven forest classes of the Harris et al. (2025) ownership raster, RDS-2025-0045:
-family, corporate, tribal, federal, state, local, unknown.
+One of the seven forest classes of the NWOS ownership raster (Harris et al. 2025, RDS-2025-0045):
+family, corporate, tribal, federal, state, local, unknown. The authority on the land's status.
 _Avoid_: Ownership type, owner group, LETO owner code
+
+**Timberland**:
+Forest whose plot's dominant condition is forest land of site class 1–6, and whose forest type is
+not a non-timber forest type. An add-back is judged by its neighbour plot. Ownership never decides it.
+_Avoid_: Productive forest, commercial forest, eligible forest
+
+**Non-timberland**:
+Forest that is not timberland. It stays in the vegetation and grows, but its management units take
+only `no_management` and never count toward harvest. Riparian zones are grow-only too, and win
+where the two overlap.
+_Avoid_: Grow-only forest (riparian zones also only grow), reserved forest (FIA's reserved status is a land status; ARTEMIS reads land status from owner class), non-forest
+
+**Non-timber forest type**:
+A forest type that is never timberland whatever its site class: mangrove, melaleuca, palms.
+_Avoid_: Non-commercial type
 
 **Owner group**:
 One of the three groups the TPO harvest reports budget in — Private, Federal (NF), Other
@@ -66,7 +81,8 @@ What set a pixel's stand age: a detector's cut year, or its bookend stratum's me
 
 **Parent stand**:
 One LETO segment: contiguous, similar pixels under one owner class, before the riparian and
-county splits. Its pieces are management units.
+county splits; a segment's non-timberland pixels are a parent stand of their own. Its pieces
+are management units.
 _Avoid_: Segment, SEG
 
 **Donor plot**:

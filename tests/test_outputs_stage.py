@@ -189,6 +189,16 @@ def test_a_riparian_unit_scheduled_to_cut_stops_the_stage(run_dir):
         os_.run_outputs(run_dir, rasters=os_.RasterSet.NONE, qa=os_.QaLevel.NONE)
 
 
+def test_a_non_timberland_unit_scheduled_to_cut_stops_the_stage(run_dir):
+    plan = pd.read_csv(run_dir / run.PLAN, dtype=str)
+    four = plan["stand_id"] == "12003-4"
+    plan.loc[four, "prescription"], plan.loc[four, "unit_class"] = CUT, "non_timberland"
+    plan.to_csv(run_dir / run.PLAN, index=False)
+
+    with pytest.raises(os_.RiparianActivity, match="non_timberland.*12003-4"):
+        os_.run_outputs(run_dir, rasters=os_.RasterSet.NONE, qa=os_.QaLevel.NONE)
+
+
 def test_a_selected_run_without_its_keyfile_stops_the_stage(run_dir):
     (run_dir / "keyfiles" / "h-cut.key").unlink()
 

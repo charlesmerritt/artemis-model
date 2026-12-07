@@ -115,6 +115,65 @@ def test_riparian_speckle_never_joins_a_managed_unit():
     assert _qa(result)["speckle_kept"] == 1
 
 
+def test_a_managed_speckle_with_only_a_non_timberland_neighbour_becomes_grow_only():
+    units = _layer(_unit(1, 0, 0, 10, 10, seg=1, unit_class="non_timberland"),
+                   _unit(2, 10, 0, 2, 2, seg=2))
+    result = _merge(units, _traits(s1=(0.0, 982), s2=(0.0, 161)))
+    assert list(result.units["unit_class"]) == ["non_timberland"]
+    assert _qa(result)["merged_non_timberland"] == 1
+    assert _qa(result)["grow_only_acres"] == pytest.approx(units["Acres"].iloc[1], abs=1e-4)
+
+
+def test_a_managed_speckle_never_takes_another_owners_grow_only_unit_as_an_owner_change():
+    units = _layer(_unit(1, 0, 0, 10, 10, seg=1, unit_class="non_timberland"),
+                   _unit(2, 10, 0, 2, 2, seg=2, owner="family"))
+    result = _merge(units, _traits(s1=(0.0, 982), s2=(0.0, 161)))
+    assert _qa(result)["merged_other_owner"] == 0
+    assert _qa(result)["merged_non_timberland"] == 1
+
+
+def test_non_timberland_speckle_never_joins_a_managed_unit():
+    units = _layer(_unit(1, 0, 0, 10, 10, seg=1),
+                   _unit(2, 10, 0, 2, 2, seg=2, unit_class="non_timberland"))
+    result = _merge(units, _traits(s1=(0.0, 161), s2=(0.0, 982)))
+    assert list(result.units["unit_class"]) == ["managed", "non_timberland"]
+    assert _qa(result)["speckle_kept"] == 1
+
+
+def test_a_managed_speckle_tries_riparian_before_non_timberland():
+    units = _layer(_unit(1, 0, 0, 10, 10, seg=1, unit_class="non_timberland"),
+                   _unit(2, 10, 0, 2, 2, seg=2),
+                   _unit(3, 12, 0, 10, 10, seg=3, unit_class="riparian"))
+    result = _merge(units, _traits(s1=(0.0, 161), s2=(0.0, 161), s3=(3.0, 503)))
+    assert _qa(result)["merged_riparian"] == 1 and _qa(result)["merged_non_timberland"] == 0
+
+
+def test_a_riparian_speckle_with_only_a_non_timberland_neighbour_joins_it():
+    units = _layer(_unit(1, 0, 0, 10, 10, seg=1, unit_class="non_timberland"),
+                   _unit(2, 10, 0, 2, 2, seg=2, unit_class="riparian"))
+    result = _merge(units, _traits(s1=(0.0, 982), s2=(0.0, 161)))
+    assert list(result.units["unit_class"]) == ["non_timberland"]
+    assert _qa(result)["merged_grow_only"] == 1
+    assert _qa(result)["grow_only_acres"] == 0.0          # it was grow-only already
+
+
+def test_a_non_timberland_speckle_with_only_a_riparian_neighbour_joins_it():
+    units = _layer(_unit(1, 0, 0, 10, 10, seg=1, unit_class="riparian"),
+                   _unit(2, 10, 0, 2, 2, seg=2, unit_class="non_timberland"))
+    result = _merge(units, _traits(s1=(0.0, 161), s2=(0.0, 982)))
+    assert list(result.units["unit_class"]) == ["riparian"]
+    assert _qa(result)["merged_grow_only"] == 1
+
+
+def test_a_grow_only_speckle_joins_its_own_class_before_the_other_grow_only_class():
+    units = _layer(_unit(1, 0, 0, 10, 10, seg=1, unit_class="riparian"),
+                   _unit(2, 10, 0, 2, 2, seg=2, unit_class="non_timberland"),
+                   _unit(3, 12, 0, 10, 10, seg=3, unit_class="non_timberland"))
+    result = _merge(units, _traits(s1=(0.0, 982), s2=(0.0, 982), s3=(3.0, 161)))
+    assert _qa(result)["merged_other_owner"] + _qa(result)["merged_same_owner"] == 1
+    assert _qa(result)["merged_grow_only"] == 0
+
+
 def test_a_young_speckle_joins_young_land_not_the_mature_neighbour_it_shares_more_edge_with():
     units = _layer(
         _unit(1, 0, 0, 10, 10, seg=1),                           # mature: four shared edges
@@ -209,6 +268,19 @@ def test_speckle_that_cannot_merge_is_deleted_and_reported():
     assert qa["speckle_deleted_riparian_acres"] == pytest.approx(4 * cell, abs=1e-4)
     assert (result.units["Acres"].sum() + result.deleted["Acres"].sum()
             == pytest.approx(units["Acres"].sum(), abs=1e-9))
+
+
+def test_non_timberland_speckle_that_cannot_merge_is_kept_not_deleted():
+    units = _layer(_unit(1, 0, 0, 10, 10, seg=1),
+                   _unit(2, 10, 0, 2, 2, seg=2, unit_class="non_timberland"),   # managed nbr only
+                   _unit(3, 40, 0, 2, 2, seg=3, unit_class="non_timberland"),   # isolated
+                   _unit(4, 60, 0, 2, 2, seg=4, unit_class="riparian"))         # isolated
+    traits = _traits(**{f"s{i}": (0.0, 161) for i in range(1, 5)})
+    result = _merge(units, traits, MERGE_DELETE)
+    assert sorted(result.units["unit_id"]) == [f"{COUNTY}-1", f"{COUNTY}-2", f"{COUNTY}-3"]
+    assert list(result.deleted["unit_id"]) == [f"{COUNTY}-4"]
+    assert _qa(result)["speckle_kept"] == 2
+    assert result.receiver[f"{COUNTY}-2"] == f"{COUNTY}-2"
 
 
 def test_deleting_speckle_is_not_counted_as_owner_drift():

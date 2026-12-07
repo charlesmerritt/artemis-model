@@ -115,7 +115,7 @@ class Layer(StrEnum):
 MAP_TITLES = {
     QaMap.PARENT_STANDS: "Parent stands over forest type",
     QaMap.OWNER_CLASS: "Owner class",
-    QaMap.RIPARIAN: "Riparian units",
+    QaMap.RIPARIAN: "Unit class: managed, riparian, non-timberland",
     QaMap.STAND_AGE: "Stand age (2022)",
     QaMap.YOUNG_PLOTS: "Add-back cells and young-plot units",
     QaMap.REPRESENTATIVE_SHARE: "Representative plot's share of its parent",
@@ -388,11 +388,15 @@ def _young(grid: MapGrid):
                        ["#d62728", "#ff9896", "#e0e0e0"])
 
 
+# The unit-class map's legend: every UnitClass, then masked land (Harris 1-2).
+UNIT_CLASS_LEGEND = {UnitClass.MANAGED: "#c9dfb9", UnitClass.RIPARIAN: "#1f77b4",
+                     UnitClass.NON_TIMBERLAND: "#e0a030", MASKED: "#9e9e9e"}
+
+
 def _riparian(grid: MapGrid):
     labels = np.where(grid.values("owner_class") == MASKED, MASKED,
                       grid.values("unit_class")).astype(object)
-    return _categories(labels, [UnitClass.MANAGED, UnitClass.RIPARIAN, MASKED],
-                       ["#c9dfb9", "#1f77b4", "#9e9e9e"])
+    return _categories(labels, list(UNIT_CLASS_LEGEND), list(UNIT_CLASS_LEGEND.values()))
 
 
 def _continuous(grid: MapGrid, column: str):

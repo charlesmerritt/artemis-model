@@ -30,6 +30,11 @@
 # database.mode: upstream's (`grouped`, `combined` or `both`), read by the LETO layout only.
 #   The run's FVS_Data.db is always the combined database; `grouped` and `both` also write
 #   one FVS_Inventory_<DB_GROUP>.db per owner class and Riparian under fvs_groups/.
+# forest_eligibility: which forest may take a harvest prescription (ADR 0006,
+#   pipeline.timberland). `timberland`: a pixel's plot must have a dominant condition of site
+#   class 1-6 and a forest type not in non_timber_forest_types; the rest becomes its own
+#   parent stands and `non_timberland` units, which only grow. `all_forest` reproduces runs
+#   from before the rule. FIA's RESERVCD is never read: the owner class decides land status.
 # inputs: the region inputs folder region_prep writes (fia_extract.db, hydrography.gpkg),
 #   relative to the repo root. `main.py leto --region-dir` overrides it.
 
@@ -86,3 +91,6 @@ regions:
       minimum_plot_weight: 0.05
     database:
       mode: combined
+    forest_eligibility:
+      policy: timberland
+      non_timber_forest_types: [982, 992, 983]   # Mangrove, Melaleuca, Palms

@@ -54,7 +54,8 @@ county's cells are read, so no parent stand crosses it. In order:
    TreeMap value; a unit of one parent stand runs on that parent's largest.
 8. **Speckle merge** (:mod:`pipeline.leto_speckle`, ADR 0005): a unit under the region's
    minimum unit area, measured whole if multipart, joins a neighbour (same owner and class,
-   then same class, then, if managed, riparian), chosen by ``force_merge``'s cost on its
+   then same class, then, if managed, riparian or non-timberland, and, if grow-only, the other
+   grow-only class), chosen by ``force_merge``'s cost on its
    parent stands' traits weighted by acres (:func:`parent_traits`). It takes the receiver's
    row, so its representative plot and age; ``keep`` leaves LETO's units as they are.
 9. **The plot layout's FVS tables** (:func:`plot_inventory`), one stand per distinct
@@ -123,7 +124,8 @@ finished county (:func:`assemble`), in FIPS order:
 - ``qa/leto/speckle.csv``: per county, units and speckle before and after, merges and their
   acres by step, the managed acres turned grow-only, the speckle kept, and the acre drift
   per owner class (``owner_drift_acres_<class>``) that step 2 moves. Under ``merge_delete``
-  (the default) the speckle that could not merge is deleted: counted here and in
+  (the default) the speckle that could not merge is deleted, but for non-timberland speckle,
+  which is kept (#187): counted here and in
   ``area_accounting.csv`` (``deleted_speckle``, ``deleted_speckle_acres``), and in no layer.
 - the rest of ``qa/leto/`` (:func:`pipeline.leto_qa.write_report`): acres by county × owner
   class × unit class, size distributions, donor QA, riparian acres by buffer source, timings
@@ -160,10 +162,12 @@ from rasterio.windows import Window
 from shapely.geometry import box, shape
 
 from pipeline import leto_attributes as la
+from pipeline import timberland
 from pipeline import leto_ca, leto_donors, leto_layout, leto_proximity, leto_qa, leto_riparian
 from pipeline.leto_database import DatabaseMode, SamplingDesign
 from pipeline.leto_proximity import ProximityPlan, ProximitySettings
 from pipeline.leto_speckle import MergeCost, SpeckleSettings, UnitClass, merge_speckle
+from pipeline.timberland import Timber, TimberlandPolicy
 from pipeline.harvest_eligibility import usable_stand_age
 from pipeline.ids import as_id_series, read_id_csv
 from pipeline.leto_riparian import SQUARE_METERS_PER_ACRE, BufferRules
@@ -213,7 +217,7 @@ PROXIMITY_CHAIN = "proximity_chain.csv"      # in <county>/qa/: upstream's chain
 REPAIRED_RASTERS = (IMPROVED_TREEMAP, PROVENANCE, OWNERSHIP)
 COUNTY_OUTPUTS = (PARENT_STANDS, DONOR_WEIGHTS, COUNTY_UNITS, STANDS, FVS_DATA, AREA_ACCOUNTING,
                   SPECKLE, PROXIMITY, *leto_qa.COUNTY_QA)
-OUTPUT_VERSION = 6                            # bump when a county's outputs change shape: redoes every county
+OUTPUT_VERSION = 7                            # bump when a county's outputs change shape: redoes every county
 INV_YEAR = DEFAULT_INV_YEAR                   # every FVS stand starts in TreeMap's year, 2022
 VARIANT = "SN"
 FIA_STAND_INIT, FIA_TREE_INIT = "FVS_STANDINIT_PLOT", "FVS_TREEINIT_PLOT"   # in the extract
@@ -295,6 +299,8 @@ class LetoSettings:
     speckle: SpeckleSettings
     database_mode: DatabaseMode = DatabaseMode.COMBINED   # the LETO layout's; FVS_Data.db is combined
     proximity: ProximitySettings = ProximitySettings()    # read only under proximity_merge
+    forest_eligibility: TimberlandPolicy = TimberlandPolicy(   # ADR 0006
+        timberland.ForestEligibility.ALL_FOREST, frozenset())
 
     @property
     def small_stand_action(self) -> leto_ca.SmallStandAction:
@@ -309,7 +315,8 @@ class LetoSettings:
                                  for k, v in self.segmentation.items()},
                 "riparian": rules, "minimum_plot_weight": self.minimum_plot_weight,
                 "speckle": self.speckle.record(), "database": {"mode": self.database_mode.value},
-                "proximity": self.proximity.record()}
+                "proximity": self.proximity.record(),
+                "forest_eligibility": self.forest_eligibility.record()}
 
 
 def load_settings(county_fips: str, path: Path = CONFIG_PATH) -> LetoSettings:
@@ -338,7 +345,8 @@ def _settings(name: str, spec: dict) -> LetoSettings:
         segmentation=segmentation, buffer_rules=rules,
         minimum_plot_weight=float(spec["inventory"]["minimum_plot_weight"]),
         speckle=SpeckleSettings.from_config(spec["speckle"]),
-        database_mode=DatabaseMode(spec["database"]["mode"]), proximity=proximity)
+        database_mode=DatabaseMode(spec["database"]["mode"]), proximity=proximity,
+        forest_eligibility=TimberlandPolicy.from_config(spec["forest_eligibility"]))
 
 
 # ── step 1: the county's cells ─────────────────────────────────────────────────────────
@@ -438,6 +446,7 @@ class Attributes:
     start_age: pd.Series                      # FVS StandInit AGE by PLT_CN
     young_trees: pd.DataFrame                 # the young plots' live trees, per acre, by Value
     fia_plots: frozenset[str]                 # the plots with a COND row in the FIA extract
+    timber: pd.Series                         # each Value's Timber; an add-back's is its neighbour plot's
 
     def stand_cn(self, value: int) -> str:
         return f"{YOUNG_STAND_PREFIX}{value}" if value >= NEW_ID_START else self.records.at[value, "PLT_CN"]
@@ -486,8 +495,10 @@ def _young_records(young_dir: Path, values: np.ndarray
     return records, ext, trees
 
 
-def attributes(values: np.ndarray, vat: pd.DataFrame, extract: Path, young_dir: Path) -> Attributes:
-    """Stage 1 records for the county's TreeMap values and young-plot IDs."""
+def attributes(values: np.ndarray, vat: pd.DataFrame, extract: Path, young_dir: Path,
+               policy: TimberlandPolicy) -> Attributes:
+    """Stage 1 records for the county's TreeMap values and young-plot IDs, and each one's
+    :class:`Timber` (ADR 0006): a young-plot ID is judged by its neighbour plot."""
     treemap = values[values < NEW_ID_START]
     vat_values = pd.to_numeric(vat["Value"]).astype(np.int64)
     unknown = sorted(set(treemap.tolist()) - set(vat_values))
@@ -495,22 +506,40 @@ def attributes(values: np.ndarray, vat: pd.DataFrame, extract: Path, young_dir: 
         raise UnknownTreeMapValues(f"TreeMap values {unknown[:10]} have no VAT row")
     rows = vat[vat_values.isin(treemap).to_numpy()]
     plots = sorted(set(as_id_series(rows["PLT_CN"], column="PLT_CN")))
-    con = sqlite3.connect(f"{extract.resolve().as_uri()}?mode=ro", uri=True)
-    try:
-        cond = _plot_rows(con, "COND", "CONDID, COND_STATUS_CD, CONDPROP_UNADJ, STDAGE, FORTYPCD, "
-                          "BALIVE", "PLT_CN", plots)
-        trees = _plot_rows(con, "TREE", "CONDID, STATUSCD, DIA, TPA_UNADJ", "PLT_CN", plots)
-        start = _plot_rows(con, "FVS_STANDINIT_PLOT", "AGE", "STAND_CN", plots)
-    finally:
-        con.close()
-    records = la.value_records(rows, la.plot_lookup(cond, trees))
     young_values = values[values >= NEW_ID_START]
     young, young_trees = pd.DataFrame(), pd.DataFrame()
     if len(young_values):
         young_records, young, young_trees = _young_records(young_dir, young_values)
+    neighbours = (sorted(set(young["NEIGHBOUR_PLT_CN"]) - set(plots)) if len(young) else [])
+    con = sqlite3.connect(f"{extract.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        cond = _plot_rows(con, "COND", "CONDID, COND_STATUS_CD, CONDPROP_UNADJ, STDAGE, FORTYPCD, "
+                          "BALIVE, SITECLCD", "PLT_CN", plots + neighbours)
+        trees = _plot_rows(con, "TREE", "CONDID, STATUSCD, DIA, TPA_UNADJ", "PLT_CN", plots)
+        start = _plot_rows(con, "FVS_STANDINIT_PLOT", "AGE", "STAND_CN", plots)
+    finally:
+        con.close()
+    own = cond[cond["PLT_CN"].isin(plots)]
+    records = la.value_records(rows, la.plot_lookup(own, trees))
+    by_value = records["PLT_CN"]
+    forest_type = records["FORTYPCD"]
+    if len(young_values):
         records = pd.concat([records, young_records[records.columns]])
+        by_value = pd.concat([by_value, young["NEIGHBOUR_PLT_CN"]])
+        forest_type = pd.concat([forest_type, young_records["FORTYPCD"]])
+    timber = _value_timber(cond, by_value, forest_type, policy)
     start_age = start.drop_duplicates("STAND_CN").set_index("STAND_CN")["AGE"]
-    return Attributes(records, young, start_age, young_trees, frozenset(cond["PLT_CN"]))
+    return Attributes(records, young, start_age, young_trees, frozenset(own["PLT_CN"]), timber)
+
+
+def _value_timber(cond: pd.DataFrame, plot_of: pd.Series, forest_type: pd.Series,
+                  policy: TimberlandPolicy) -> pd.Series:
+    """Each Value's :class:`Timber`: its plot's (``plot_of``), with the Value's forest type."""
+    pairs = pd.DataFrame({"PLT_CN": plot_of.to_numpy(),
+                          "FORTYPCD": pd.to_numeric(forest_type, errors="coerce").to_numpy()})
+    judged = timberland.plot_timber(cond, pd.Series(pairs["FORTYPCD"].to_numpy(),
+                                                    index=pairs["PLT_CN"].to_numpy()), policy)
+    return pd.Series(judged.to_numpy(), index=plot_of.index, dtype=object)
 
 
 # ── steps 3-7: parents, units, donors ──────────────────────────────────────────────────
@@ -534,6 +563,39 @@ def segment(cells: CountyCells, grids: dict[str, np.ndarray], settings: LetoSett
                           similarity_raw={"STDAGE": np.nan_to_num(grids["STDAGE"], nan=0.0)},
                           info=info, log=log.debug)
     return seg, info["deleted_small_stands"]
+
+
+def timber_cells(cells: CountyCells, attrs: Attributes) -> np.ndarray:
+    """Whether each forest cell is non-timberland (its Value's :class:`Timber`)."""
+    values = cells.treemap[cells.valid]
+    lookup = attrs.timber.reindex(np.unique(values))
+    out = np.zeros(cells.treemap.shape, dtype=bool)
+    out[cells.valid] = (lookup.reindex(values).to_numpy() == Timber.NON_TIMBERLAND)
+    return out
+
+
+def split_non_timberland(seg: np.ndarray, non_timber: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each parent stand's non-timberland cells as a parent stand of their own (ADR 0006).
+
+    LETO segments as it always has; a parent with both kinds of cell keeps its ``SEG_ID`` on
+    its timberland cells, and its non-timberland cells take a new ``SEG_ID`` after the largest,
+    in the order of the parents they leave. A parent wholly non-timberland keeps its ID. So
+    donor weights, traits and the representative plot come from the cells of each kind.
+
+    Returns the relabelled parents and the sorted non-timberland ``SEG_ID`` values.
+    """
+    out = seg.copy()
+    forest = seg > 0
+    size = int(seg.max()) + 1
+    timber_count = np.bincount(seg[forest & ~non_timber], minlength=size)
+    other_count = np.bincount(seg[forest & non_timber], minlength=size)
+    mixed = np.flatnonzero((timber_count > 0) & (other_count > 0))
+    new_id = np.zeros(size, dtype=seg.dtype)
+    new_id[mixed] = np.arange(size, size + len(mixed), dtype=seg.dtype)
+    moved = forest & non_timber & (new_id[seg] > 0)
+    out[moved] = new_id[seg[moved]]
+    whole = np.flatnonzero((timber_count == 0) & (other_count > 0))
+    return out, np.sort(np.concatenate([whole[whole > 0], new_id[mixed]]))
 
 
 def parent_polygons(seg: np.ndarray, cells: CountyCells) -> gpd.GeoDataFrame:
@@ -648,13 +710,16 @@ def proximity_plan(seg: np.ndarray, cells: CountyCells, parents: gpd.GeoDataFram
 
 
 def _classify(pieces: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
-    """Each piece's owner class, unknown flag and unit class."""
+    """Each piece's owner class, unknown flag and unit class; riparian wins over non-timberland."""
     owners = {code: classify_owner({"OWN_CODE": int(code)}) for code in pieces["OWN_CODE"].unique()}
+    non_timber = pieces["TIMBER"] == Timber.NON_TIMBERLAND if "TIMBER" in pieces else False
+    unit_class = np.select([pieces["RIPARIAN"] == leto_riparian.RIPARIAN, non_timber],
+                           [UnitClass.RIPARIAN.value, UnitClass.NON_TIMBERLAND.value],
+                           UnitClass.MANAGED.value)
     return pieces.assign(
         owner_class=pieces["OWN_CODE"].map(lambda c: owners[c].owner_class),
         unknown_ownership=pieces["OWN_CODE"].map(lambda c: owners[c].has("unknown_ownership")),
-        unit_class=np.where(pieces["RIPARIAN"] == leto_riparian.RIPARIAN,
-                            UnitClass.RIPARIAN.value, UnitClass.MANAGED.value))
+        unit_class=unit_class)
 
 
 def segment_layer(pieces: gpd.GeoDataFrame, plan: ProximityPlan | None,
@@ -753,7 +818,7 @@ def stand_rows(units: gpd.GeoDataFrame, layout: InventoryLayout = InventoryLayou
 def area_accounting(cells: CountyCells, parents: gpd.GeoDataFrame, units: gpd.GeoDataFrame,
                     county: County, deleted: leto_ca.DeletedSmallStands,
                     speckle: gpd.GeoDataFrame, segments: int) -> dict:
-    """One county's line: forest cells → parent stands → units, the unit acres split four ways.
+    """One county's line: forest cells → parent stands → units, the unit acres split five ways.
 
     Forest cells the ``delete`` small-stand action removed are in no parent stand; they are
     their own line, at ``cell_acres`` each. ``speckle`` is what the speckle merge deleted: its
@@ -761,6 +826,7 @@ def area_accounting(cells: CountyCells, parents: gpd.GeoDataFrame, units: gpd.Ge
     """
     masked = units["owner_class"] == MASKED
     riparian = units["unit_class"] == UnitClass.RIPARIAN
+    non_timber = units["unit_class"] == UnitClass.NON_TIMBERLAND
     unknown = units["unknown_ownership"].astype(bool)
 
     def acres(mask) -> float:
@@ -777,9 +843,10 @@ def area_accounting(cells: CountyCells, parents: gpd.GeoDataFrame, units: gpd.Ge
             "parent_stands": len(parents), "parent_stand_acres": round(parent_acres, 4),
             "segments": segments, "units": len(units), "unit_acres": round(unit_acres, 4),
             "deleted_speckle": len(speckle), "deleted_speckle_acres": round(speckle_acres, 4),
-            "managed_acres": acres(~masked & ~riparian & ~unknown),
-            "unknown_flagged_acres": acres(~masked & ~riparian & unknown),
+            "managed_acres": acres(~masked & ~riparian & ~non_timber & ~unknown),
+            "unknown_flagged_acres": acres(~masked & ~riparian & ~non_timber & unknown),
             "riparian_acres": acres(~masked & riparian),
+            "non_timberland_acres": acres(~masked & non_timber),
             "masked_acres": acres(masked),
             "no_age_acres": acres(~masked & units["stand_age"].isna()),   # harvest eligibility decides
             "add_back_cells": int(cells.added_back.sum()),
@@ -1036,15 +1103,19 @@ def run_county(job: CountyJob) -> CountyResult:
     extract = job.region.extract
     cells = clip_county(repair, place)
     clock.lap("clip")
-    attrs = attributes(np.unique(cells.treemap[cells.valid]), job.vat, extract, repair / YOUNG_PLOTS)
+    attrs = attributes(np.unique(cells.treemap[cells.valid]), job.vat, extract, repair / YOUNG_PLOTS,
+                       settings.forest_eligibility)
     grids, _sources = la.attribute_rasters(cells.treemap, cells.valid, attrs.records)
     clock.lap("attributes")
     seg, deleted = segment(cells, grids, settings)
     if deleted.segments:
         log.info("leto: county %s: deleted %d undersized stands, %d forest cells (%.2f ac)",
                  place.fips, deleted.segments, deleted.cells, deleted.acres(cells.cell_acres))
+    seg, non_timber_ids = split_non_timberland(seg, timber_cells(cells, attrs))
     clock.lap("segment")
     parents = parent_polygons(seg, cells)
+    parents["TIMBER"] = np.where(parents["SEG_ID"].isin(non_timber_ids),
+                                 Timber.NON_TIMBERLAND.value, Timber.TIMBERLAND.value)
     traits, ages = parent_traits(seg, cells, grids, settings), parent_ages(seg, grids)
     plan = proximity_plan(seg, cells, parents, traits, ages, settings)
     clock.lap("polygons")

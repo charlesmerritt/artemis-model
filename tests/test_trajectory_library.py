@@ -97,6 +97,14 @@ def test_enumerate_shares_runs_by_plot_and_gives_riparian_only_no_management():
     assert offsets <= set(tl.OFFSETS_0_25)
 
 
+def test_a_non_timberland_unit_is_offered_only_no_management():
+    stands = _stands().assign(unit_class=["upland", "upland", "non_timberland"])
+
+    lib = tl.enumerate_library(tl.OPEN_LIBRARY, stands, sdi={}, keyfiles={}, config=CONFIG)
+
+    assert lib.loc[lib["unit_id"] == "rip", "prescription"].tolist() == ["no_management"]
+
+
 def test_split_label_round_trips():
     assert tl.split_label(tl.variant_label("public_thin_restore", 10)) == ("public_thin_restore", 10)
     assert tl.split_label("no_management") == ("no_management", 0)

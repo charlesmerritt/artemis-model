@@ -116,7 +116,8 @@ def _fia_extract(path):
     con.executescript("""
         CREATE TABLE PLOT (CN TEXT);
         CREATE TABLE COND (PLT_CN TEXT, CONDID INTEGER, COND_STATUS_CD INTEGER,
-                           CONDPROP_UNADJ REAL, STDAGE REAL, FORTYPCD REAL, BALIVE REAL);
+                           CONDPROP_UNADJ REAL, STDAGE REAL, FORTYPCD REAL, BALIVE REAL,
+                           SITECLCD INTEGER, RESERVCD INTEGER);
         CREATE TABLE TREE (CN TEXT, PLT_CN TEXT, CONDID INTEGER, STATUSCD INTEGER, SPCD INTEGER,
                            DIA REAL, HT REAL, ACTUALHT REAL, CR REAL, TPA_UNADJ REAL);
         CREATE TABLE FVS_STANDINIT_PLOT (STAND_CN TEXT, STAND_ID TEXT, VARIANT TEXT,
@@ -132,7 +133,7 @@ def _fia_extract(path):
             (PLOT_22, 60, 503, 120.0, 12.0, 150.0, 58, 30.2, (TREE_22, 611, 70.0, 68.0)),
             (PLOT_33, 45, 161, 90.0, 9.0, 200.0, 44, 30.3, ("100000000000331", 131, 60.0, 60.0))):
         con.execute("INSERT INTO PLOT VALUES (?)", (cn,))
-        con.execute("INSERT INTO COND VALUES (?, 1, 1, 1.0, ?, ?, ?)", (cn, age, fortyp, ba))
+        con.execute("INSERT INTO COND VALUES (?, 1, 1, 1.0, ?, ?, ?, 3, 0)", (cn, age, fortyp, ba))
         con.execute("INSERT INTO TREE VALUES (?, ?, 1, 1, ?, ?, ?, ?, 40, ?)",
                     (tree_cn, cn, spcd, dia, ht, actual, tpa))
         # FIA's design (subplot and microplot) and its own inventory year, 2009
@@ -1383,3 +1384,129 @@ def test_library_layout_leto_runs_on_a_leto_layout_run_folder(world, tmp_path):
         lines = text.splitlines()
         assert lines[lines.index("StandCN") + 1] in written
         assert "FROM FVS_StandInit WHERE" in text and "FROM FVS_TreeInit WHERE" in text
+
+
+# ── timberland (ADR 0006) ──────────────────────────────────────────────────────────────
+
+
+def _with_site_class(world, plot, site_class):
+    con = sqlite3.connect(world["region"] / "fia_extract.db")
+    con.execute("UPDATE COND SET SITECLCD = ? WHERE PLT_CN = ?", (site_class, plot))
+    con.commit()
+    con.close()
+
+
+def _with_eligibility(eligibility):
+    from pipeline.timberland import ForestEligibility
+    settings = load_settings(ALPHA)
+    return dataclasses.replace(settings, forest_eligibility=dataclasses.replace(
+        settings.forest_eligibility, eligibility=ForestEligibility(eligibility)))
+
+
+def _footprint(world):
+    region = world["region"] / "hydrography.gpkg"
+    return leto_riparian.riparian_footprint(
+        load_settings(ALPHA).buffer_rules, flowlines=gpd.read_file(region, layer="flowline"),
+        waterbodies=gpd.read_file(region, layer="waterbody"))
+
+
+def test_florida_runs_the_timberland_rule_with_mangrove_melaleuca_and_palms_never_timber():
+    policy = load_settings(ALPHA).forest_eligibility
+
+    assert policy.record() == {"policy": "timberland", "non_timber_forest_types": [982, 983, 992]}
+
+
+def test_an_unproductive_plots_cells_are_non_timberland_units_that_run_on_their_own_plot(world):
+    _with_site_class(world, PLOT_22, 7)
+    _run(world)
+
+    units = _units(world)
+    non_timber = units[units["unit_class"] == "non_timberland"]
+    assert len(non_timber) and set(non_timber["PLT_CN"]) == {PLOT_22}
+    assert PLOT_22 not in set(units.loc[units["unit_class"] == "managed", "PLT_CN"])
+
+
+def test_with_every_plot_productive_no_unit_is_non_timberland(world):
+    _run(world)
+
+    assert "non_timberland" not in set(_units(world)["unit_class"])
+
+
+def test_an_add_back_is_judged_by_its_neighbour_plot(world):
+    _with_site_class(world, PLOT_33, 7)
+    _run(world)
+
+    units = _units(world)
+    young = units[units["origin"] == "young_plot"]
+    assert len(young) and set(young["unit_class"]) <= {"non_timberland", "riparian"}
+    assert "non_timberland" in set(young["unit_class"])
+
+
+def test_riparian_wins_where_a_piece_is_also_non_timberland(world):
+    _with_site_class(world, PLOT_22, 7)
+    _run(world)
+
+    units = _units(world)
+    non_timber = units[units["unit_class"] == "non_timberland"]
+    assert non_timber.geometry.intersection(_footprint(world)).area.sum() < 1.0
+    assert (units["unit_class"] == "riparian").any()
+
+
+def test_the_area_accounting_gives_non_timberland_acres_their_own_line(world):
+    _with_site_class(world, PLOT_22, 7)
+    _run(world)
+
+    row = _accounting(world)
+    parts = ["managed_acres", "riparian_acres", "non_timberland_acres", "unknown_flagged_acres",
+             "masked_acres"]
+    assert row["non_timberland_acres"] > 0
+    assert row[parts].sum() == pytest.approx(row["unit_acres"], abs=0.01)
+    assert abs(row["drift_acres"]) <= 0.1
+
+
+def test_stands_csv_carries_the_non_timberland_unit_class(world):
+    _with_site_class(world, PLOT_22, 7)
+    _run(world)
+
+    assert "non_timberland" in set(read_stands(world["run_dir"])["unit_class"])
+
+
+def test_all_forest_reproduces_runs_from_before_the_rule(world):
+    _with_site_class(world, PLOT_22, 7)
+    _run(world, settings=_with_eligibility("all_forest"))
+
+    assert "non_timberland" not in set(_units(world)["unit_class"])
+
+
+def test_a_plot_without_a_site_class_stops_the_county(world):
+    from pipeline.timberland import MissingTimberlandPlots
+    _with_site_class(world, PLOT_11, None)
+
+    with pytest.raises(MissingTimberlandPlots, match=PLOT_11):
+        _run(world)
+
+
+def test_the_run_record_states_the_forest_eligibility(world):
+    _run(world)
+
+    record = json.loads((world["run_dir"] / "leto.json").read_text())
+    settings = record["regions"]["florida"]["settings"]
+    assert settings["forest_eligibility"]["policy"] == "timberland"
+
+
+def test_a_parents_non_timberland_cells_become_a_parent_of_their_own():
+    from pipeline.leto_stage import split_non_timberland
+    seg = np.array([[1, 1, 2, 2],
+                    [1, 1, 2, 2],
+                    [0, 3, 3, 3]], dtype=np.int32)
+    non_timber = np.array([[False, True, True, True],
+                           [False, True, True, True],
+                           [False, False, False, True]])
+
+    out, ids = split_non_timberland(seg, non_timber)
+
+    assert out.tolist() == [[1, 4, 2, 2],     # parent 1's non-timberland cells: new parent 4
+                            [1, 4, 2, 2],     # parent 2, wholly non-timberland, keeps its ID
+                            [0, 3, 3, 5]]     # parent 3's: new parent 5
+    assert ids.tolist() == [2, 4, 5]
+    assert (split_non_timberland(seg, np.zeros_like(non_timber))[0] == seg).all()
