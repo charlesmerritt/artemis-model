@@ -323,9 +323,11 @@ def owner_targets(run_dir: Path) -> pd.DataFrame | None:
     if not path.exists():
         return None
     dev = pd.read_csv(path)
-    dev = dev[dev["dimension"] == "owner_group"]
-    return dev.rename(columns={"key": "owner_group"})[
-        ["owner_group", "cycle", "target_cuft"]]
+    if "level" in dev:      # `schedule-merge`'s file: the state's owner-group rows
+        dev = dev[dev["level"] == "state_owner_group"]
+    else:                   # one landscape's file
+        dev = dev[dev["dimension"] == "owner_group"].rename(columns={"key": "owner_group"})
+    return dev[["owner_group", "cycle", "target_cuft"]].reset_index(drop=True)
 
 
 def activity_by_cycle(table: pd.DataFrame) -> pd.DataFrame:

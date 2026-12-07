@@ -1,10 +1,30 @@
 # Statewide harvest scheduling, one county at a time
 
 Status: **adopted** (2026-11-19; drafted 2026-11-16). Tracked as GitHub issues (see §8). Extends `pipeline/s3_management/annealer.py`;
-it does not replace it. **Amendment A (§0) is proposed, not adopted.** It follows from the
-NRUM data findings in §3.2.
+it does not replace it. **Amendment A (§0) adopted 2026-11-30** by the architect, with these
+decisions: targets from the NRUM download on R2 (not the online tool), period `2013_2024`,
+`#183` before the statewide run, `#187` deferred. Built as `pipeline/schedule_partition.py`
+(`schedule --partition survey_unit`, `schedule-merge`), `pipeline/s3_management/tpo_nrum.py`
+(`config/tpo_targets_fl.csv`) and `pipeline/s3_management/federal_split.py`.
 
-## 0. Amendment A (proposed 2026-11-19): partition by FIA survey unit
+## 0. Amendment A (proposed 2026-11-19, adopted 2026-11-30): partition by FIA survey unit
+
+As built:
+
+- `--partition none|survey_unit`; the target table has rows at three `level`s: `county`
+  (all owners), `survey_unit` (per owner group) and `state` (per owner group, reconciliation
+  only). Each county row also carries its `unitcd`, from FIADB `COUNTY`. The check passed:
+  in 2013 and 2022, each unit has exactly one NRUM owner-share vector.
+- FIA and NRUM key Miami-Dade by its pre-1997 FIPS 12025; the table uses 12086, as the stands
+  do (`tpo_nrum.FIPS_RENAMED`).
+- Cost form: every form is `((v - T) / s)^2`; `chi_squared` normalises by the dimension's
+  total target, so the term stays a fraction and the 6 : 1 weights keep their meaning
+  (`annealer.CostForm`). `relative_squared` is bit-identical to the FL5 objective: FL5's
+  greedy start re-scores to the recorded 298.95132423311156 exactly.
+- #183 uses the USFS LSRS administrative-forest boundary (R2) in place of PAD-US
+  `Mang_Name`: a federal unit at least half inside it is `Federal (NF)`, any other is
+  `Other public`. Florida: 1.01M ac NF, 1.24M ac other federal (Big Cypress and Everglades
+  in Collier and Monroe, Eglin in Okaloosa).
 
 The TPO county x owner cells exist (§3.2), but in Florida they are each **county total x
 its FIA survey unit's owner shares**. Every county in a survey unit carries the same owner

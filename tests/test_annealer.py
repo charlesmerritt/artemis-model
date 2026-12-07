@@ -188,3 +188,88 @@ def test_the_flat_buffers_hold_exactly_the_reported_volumes():
         for k in range(land.n_options[i]):
             assert list(land.vol(i, k)) == land.volumes[i][k]
             assert land.standing_of(i, k) == land.standing[i][k]
+
+
+def _two_county_toy():
+    """`_toy` with stand `b` moved to a second county keyed by FIPS."""
+    stands, library, cycles = _toy()
+    stands = stands.assign(county_fips=["12003", "12023"])
+    return stands, library, cycles
+
+
+def test_cost_forms_price_a_cell_by_its_declared_scale():
+    floor = 10.0
+    targets = [100.0, 300.0, 0.0]
+    assert A.CostForm.RELATIVE_SQUARED.scales(targets, floor) == [100.0, 300.0, 10.0]
+    chi = A.CostForm.CHI_SQUARED.scales(targets, floor)
+    assert chi == pytest.approx([(100 * 400) ** .5, (300 * 400) ** .5, (10 * 400) ** .5])
+    assert A.CostForm.ABSOLUTE_SQUARED.scales(targets, floor) == [400.0] * 3
+
+
+@pytest.mark.parametrize("form,expected", [
+    # a (12003) cuts 100 in cycle 1, b (12023) cuts nothing; targets 100 per county-cycle:
+    # three of the four cells miss by 100. Chi's T_dim is 200, the county targets' sum.
+    (A.CostForm.RELATIVE_SQUARED, 3 * 1.0),
+    (A.CostForm.CHI_SQUARED, 3 * 100.0 ** 2 / (100.0 * 200.0)),
+    (A.CostForm.ABSOLUTE_SQUARED, 3 * (100.0 / 200.0) ** 2),
+])
+def test_the_objective_scores_each_cost_form_by_hand(form, expected):
+    stands, library, cycles = _two_county_toy()
+    land = A.Landscape(stands, library, cycles, n_cycles=2, county_col="county_fips")
+    cfg = _cfg()
+    cfg["dimensions"] = [hs.COUNTY]
+    cfg["cost_form"], cfg["min_target_cuft"] = form, 1.0
+    caps = {hs.TOTAL: {"": 200.0}, hs.COUNTY: {"12003": 100.0, "12023": 100.0},
+            hs.OWNER: {"Private": 200.0}}
+    obj = A.Objective(land, caps, cfg)
+    obj.reset([1, 0])          # a cuts in cycle 1; three of four cells miss by 100
+    assert obj.total() == pytest.approx(expected)
+    # b then cuts in cycle 2, closing 12023's cycle 2; 12003's cycle 2 and 12023's cycle 1
+    # still miss. The incremental delta agrees with the full recompute.
+    d = obj.delta_and_apply(1, 0, 1, apply=True)
+    assert d == pytest.approx(-expected / 3)
+    obj_total = obj.total()
+    obj.reset([1, 1])
+    assert obj.total() == pytest.approx(obj_total) == pytest.approx(2 * expected / 3)
+
+
+def test_a_zero_target_without_a_floor_stops_the_run():
+    stands, library, cycles = _two_county_toy()
+    land = A.Landscape(stands, library, cycles, n_cycles=2, county_col="county_fips")
+    cfg = _cfg()
+    cfg["min_target_cuft"] = 0.0
+    caps = {hs.TOTAL: {"": 100.0}, hs.COUNTY: {"12003": 100.0, "12023": 0.0},
+            hs.OWNER: {"Private": 100.0}}
+    with pytest.raises(AssertionError, match="min_target_cuft"):
+        A.Objective(land, caps, cfg)
+
+
+def test_the_landscape_keys_counties_by_fips_and_takes_the_owner_group_override():
+    stands, library, cycles = _two_county_toy()
+    stands = stands.assign(tpo_owner_group=["Other public", "Private"])
+    land = A.Landscape(stands, library, cycles, n_cycles=2, county_col="county_fips")
+    assert land.counties == ["12003", "12023"]
+    assert land.owners == ["Other public", "Private"]
+    plan = A.plan_frame(land, [0, 0], stands)
+    assert plan["owner_group"].tolist() == ["Other public", "Private"]
+
+
+def test_the_stall_counter_under_each_rule():
+    always, frozen = A.StallRule.ALWAYS, A.StallRule.WHEN_FROZEN
+    # An improving level always resets the count.
+    assert A.next_stall_count(5, improved=True, accept_rate=0.01, rule=frozen, frozen_rate=0.1) == 0
+    assert A.next_stall_count(5, improved=True, accept_rate=0.9, rule=always, frozen_rate=0.1) == 0
+    # `always` counts every level without a new best, hot or not (FL5's published plans).
+    assert A.next_stall_count(5, improved=False, accept_rate=0.9, rule=always, frozen_rate=0.1) == 6
+    # `when_frozen` ignores levels still hot enough to accept many moves.
+    assert A.next_stall_count(5, improved=False, accept_rate=0.5, rule=frozen, frozen_rate=0.1) == 5
+    assert A.next_stall_count(5, improved=False, accept_rate=0.05, rule=frozen, frozen_rate=0.1) == 6
+
+
+def test_anneal_under_when_frozen_still_finds_the_zero_deviation_plan():
+    stands, library, cycles = _toy()
+    land = A.Landscape(stands, library, cycles, n_cycles=2)
+    cfg = _cfg()
+    cfg["anneal"] = {**cfg["anneal"], "stall_rule": "when_frozen", "frozen_accept_rate": 0.1}
+    res = A.anneal(land, A.Objective(land, _caps(), cfg), cfg, seed=7, initial=[0, 0])
+    assert res["choice"] == [1, 1] and res["objective"] == pytest.approx(0.0)
