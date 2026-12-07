@@ -7,7 +7,7 @@ renders ``evt_breakdown.html`` from ``evt_breakdown.template.html``.
     uv run python docs/evt2022-add-back-gate/make_evt_breakdown.py \\
         <run>/aoi_5county --evt-tif evt2022_aoi.tif --evt-csv LF2022_EVT.csv
 
-``<run>`` is ``r2:artemis-r2/data/raster_improvement_data/processed/improved-rasters-evt2022-gated``.
+``<run>`` is ``r2:artemis-r2/data/repair/raster_improvement_data/processed/improved-rasters-evt2022-gated``.
 ``--evt-tif`` is LF2022_EVT_CONUS.tif clipped to the run grid (pixel-aligned, no resampling).
 """
 

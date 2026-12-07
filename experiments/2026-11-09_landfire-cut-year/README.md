@@ -6,7 +6,7 @@ into the run. The outputs are in `outputs/<label>.json`.
 
 Inputs: Obata `lastDist-2010-2023-p17-r39-MovAvgRange3-mif4-tol3.tif` and
 `regions/fl/hansen.tif` (the statewide manifest's; v4 and v5 share it), and LANDFIRE disturbance at `artemis-data/mnt_d/landfire/`
-(R2: `r2:artemis-r2/data/landfire/`).
+(R2: `r2:artemis-r2/data/sources/landfire/`).
 
 | Run | Add-back ac | Age changes | Undated, now dated | Still undated |
 |---|--:|--:|--:|--:|

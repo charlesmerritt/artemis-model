@@ -91,10 +91,26 @@ class UpstreamError(RuntimeError):
     """The clone or the pin cannot be read; the message says what to do."""
 
 
+# `git rev-parse --local-env-vars`: what a calling git (a hook, say) exports to name its own
+# repository. Left set, `git -C <clone>` reads and writes that repository instead of the clone.
+REPOSITORY_ENV_VARS = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
+    "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
+)
+
+
+def git_env(**extra: str) -> dict[str, str]:
+    """This process's environment without the caller's repository, plus ``extra``."""
+    env = {k: v for k, v in os.environ.items() if k not in REPOSITORY_ENV_VARS}
+    return {**env, **extra}
+
+
 def _git(repo: Path, *args: str) -> str:
     try:
         return subprocess.run(["git", "-C", str(repo), *args], check=True,
-                              capture_output=True, text=True).stdout
+                              capture_output=True, text=True, env=git_env()).stdout
     except subprocess.CalledProcessError as exc:
         raise UpstreamError(f"git {' '.join(args)} failed in {repo}:\n{exc.stderr.strip()}") from exc
 

@@ -633,11 +633,11 @@ def test_crosswalk_default_matches_the_declared_ownership_run():
 
 @pytest.mark.parametrize("local,remote", [
     (run_pipeline._declared(run_pipeline.OWNER_CROSSWALK_KEY),
-     "20260804_095846_Hard_Ownership_Boundaries/Inputs/FVS_StandInit.csv"),
+     "legacy/20260804_095846_Hard_Ownership_Boundaries/Inputs/FVS_StandInit.csv"),
     ("/mnt/d/Artemis_project_fvs_copy/FVSOut.db",
-     "Artemis_project_fvs_copy_no_management/FVSOut.db"),
+     "legacy/Artemis_project_fvs_copy_no_management/FVSOut.db"),
     ("/mnt/d/TreeMap-2022/Data/TreeMap2022_CONUS.tif",
-     "TreeMap-2022/Data/TreeMap2022_CONUS.tif"),
+     "sources/treemap/TreeMap-2022/Data/TreeMap2022_CONUS.tif"),
     ("/mnt/d/forest_condition_2026/FVS/FVS_Database_Runs/another_run/Inputs.csv",
      "forest_condition_2026/FVS/FVS_Database_Runs/another_run/Inputs.csv"),
 ])

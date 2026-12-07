@@ -1,5 +1,5 @@
 """
-Resolve declared data paths against the local drive or the R2 mirror.
+Resolve declared data paths against the local drive or the R2 bucket.
 
 ``config/data_paths.yaml`` names files on the ``/mnt/d`` workstation drive. Off
 that workstation the same data lives in the Cloudflare R2 bucket ``artemis-r2``,
@@ -10,13 +10,13 @@ answered.
 
 Two mappings, both declared in the ``r2:`` block of ``data_paths.yaml``:
 
-    /mnt/d/<rel>          ->  r2:artemis-r2/data/<rel>
+    /mnt/d/<folder>/<rel> ->  r2:artemis-r2/data/<renames[folder]>/<rel>
     <repo>/data/<rel>     ->  r2:artemis-r2/data/Artemis_data/<rel>
 
-The second exists because the bucket also mirrors the repository's gitignored
-``data/`` tree (pipeline interim and processed outputs) under ``Artemis_data/``.
-Directories whose bucket name differs from their drive name are listed under
-``r2.renames`` rather than hardcoded here.
+The bucket is grouped by role (ADR 0007), so ``r2.renames`` maps every drive folder to
+its group (``TreeMap-2022`` -> ``sources/treemap/TreeMap-2022``); the longest matching
+key wins. The second mapping holds the repository's gitignored ``data/`` tree
+(pipeline interim and processed outputs) under ``Artemis_data/``.
 
 Credentials come from the ``RCLONE_CONFIG_R2_*`` environment variables or from an
 ``rclone.conf`` remote; nothing here reads, stores, or logs a secret. Where rclone

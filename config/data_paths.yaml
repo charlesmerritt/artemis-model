@@ -5,65 +5,153 @@
 #
 # Alternative source — Cloudflare R2
 # ----------------------------------
-# The bucket `artemis-r2` holds the same data under its `data/` prefix, so
+# The bucket `artemis-r2` holds this data under its `data/` prefix, grouped by role
+# (docs/adr/0007-r2-bucket-layout-by-role.md), not as a mirror of the drive:
 #
-#     /mnt/d/<path>   ==   r2:artemis-r2/data/<path>
+#     sources/<theme>/   external datasets, as published (fia, treemap, landfire, ...)
+#     repair/            ARTEMIS raster repair: <artemis-data>/{regions,runs}/X is repair/{regions,runs}/X
+#     Artemis_data/      this repo's gitignored data/ tree
+#     legacy/            earlier workflows, kept because code or records cite them
+#     reference/         papers, figures, survey results
+#     other-projects/    data from other projects
 #
-# for every entry below unless a per-key comment says otherwise (see the FVS
-# project copy at the bottom, whose bucket name differs). Use R2 wherever the
-# drive is not mounted — cloud sandbox, CI runner, second workstation.
+# Every folder keeps its drive name and only gains a group prefix. `r2.renames` below is the
+# complete map from drive to bucket, so a declared /mnt/d path still resolves; a new drive
+# folder needs an entry before it is uploaded (tests/test_r2_layout.py fails until it has one).
 #
-# rclone reads its credentials from the RCLONE_CONFIG_R2_* environment variables
-# (type, provider, endpoint, access key, secret) — exported, or kept in the
-# gitignored .env at the repo root, which pipeline/data_access.py loads — so no
-# rclone.conf is required and no credentials belong in this file. Verified
-# 2026-09-14 with rclone v1.75.1 (in a shell, `set -a; . ./.env; set +a` first):
+# rclone reads its credentials from the RCLONE_CONFIG_R2_* environment variables (type,
+# provider, endpoint, access key, secret), exported from the gitignored .env at the repo
+# root, so no rclone.conf is required and no credentials belong in this file. In a shell,
+# `set -a; . ./.env; set +a` first:
 #
-#     rclone lsf   r2:artemis-r2/data/TreeMap-2022/Data/        # list one directory
+#     rclone lsf   r2:artemis-r2/data/sources/treemap/TreeMap-2022/Data/     # list one directory
 #     rclone lsf -R --fast-list --use-server-modtime r2:artemis-r2/data/   # whole bucket, ~2 s
-#     rclone size  r2:artemis-r2/data/Lowe_TreeMap_Chaz/output2020   # check before pulling a tree
-#     rclone copyto \
-#       r2:artemis-r2/data/Harvest_level_guidance_from_TPO_reports_1999-2024.xlsx \
+#     rclone size  r2:artemis-r2/data/legacy/Lowe_TreeMap_Chaz/output2020   # check before pulling a tree
+#     rclone copyto --s3-no-check-bucket \
+#       r2:artemis-r2/data/sources/tpo/Harvest_level_guidance_from_TPO_reports_1999-2024.xlsx \
 #       data/raw/Harvest_level_guidance_from_TPO_reports_1999-2024.xlsx
-#     rclone copy  r2:artemis-r2/data/<dir> /mnt/d/<dir>        # whole directory
 #
-# Prefer fetching individual files: several of these directories are ~1 GiB
-# (`Lowe_TreeMap_Chaz/output2020` is 1.01 GiB over 11 objects) and the raw TreeMap and
+# Prefer fetching individual files: several directories are ~1 GiB and the raw TreeMap and
 # FIA trees are far larger.
 #
-# Two things to know. The token is scoped to the bucket, so a bare `rclone lsd r2:`
-# returns 403 — always name `artemis-r2`. And pipeline code still opens the /mnt/d
-# paths directly, so fetch a file to its declared path before running; only callers
-# that go through pipeline/data_access.py get the fallback for free.
+# The token is scoped to the bucket: a bare `rclone lsd r2:` returns 403, so always name
+# `artemis-r2`, and pass --s3-no-check-bucket to a single-file upload. Pipeline code still
+# opens the /mnt/d paths directly, so fetch a file to its declared path before running; only
+# callers that go through pipeline/data_access.py get the fallback for free.
 #
-# data/index.md catalogs every folder in the bucket — size, contents, and which
-# config key (if any) points at it.
+# data/index.md catalogs every folder in the bucket — size, contents, and which config key
+# (if any) points at it.
 
 drive: "/mnt/d"
 
-# Object-storage mirror of `drive`. `<remote>:<bucket>/<prefix>/X` holds `<drive>/X`.
-# Read by pipeline/data_access.py, which resolves a declared path against the
-# drive first and this bucket second.
+# Object-storage home of the drive's data. pipeline/data_access.py resolves a declared path
+# against the drive first and this bucket second, through `renames`.
 r2:
   remote:       "r2"            # rclone remote, configured from RCLONE_CONFIG_R2_* env vars
   bucket:       "artemis-r2"
   prefix:       "data"
   endpoint_env: "RCLONE_CONFIG_R2_ENDPOINT"   # account-scoped URL; read from the env, not Git
 
-  # The bucket also mirrors this repo's gitignored data/ tree (pipeline interim and
-  # processed outputs) under this prefix: <repo>/data/X is <prefix>/Artemis_data/X.
+  # The repo's gitignored data/ tree: <repo>/data/X is <prefix>/Artemis_data/X.
   repo_data_prefix: "Artemis_data"
 
-  # Directories uploaded under a name other than their name on the drive. Either
-  # side may contain slashes: the value for a directory filed under a bucket-side
-  # parent, the key for one lifted out of its drive-side parents. The longest
-  # matching key wins.
+  # Drive path -> bucket path, one entry per drive folder or root file. Either side may
+  # contain slashes; the longest matching key wins.
   renames:
-    forest_condition_2026/FVS/FVS_Database_Runs/20260804_095846_Hard_Ownership_Boundaries: "20260804_095846_Hard_Ownership_Boundaries"
-    Artemis_project_fvs_copy: "Artemis_project_fvs_copy_no_management"
+    # sources/: external datasets
+    SQLite_FIADB_ENTIRE: "sources/fia/SQLite_FIADB_ENTIRE"
+    TreeMap-2022: "sources/treemap/TreeMap-2022"
+    treemap: "sources/treemap"
+    RDS-2025-0045: "sources/ownership/RDS-2025-0045"
+    landfire: "sources/landfire"
     # The LANDFIRE products sit at the drive root but are grouped in the bucket.
-    LF2022_EVT_CONUS: "landfire/LF2022_EVT_CONUS"
-    LF2022_VCC_CONUS: "landfire/LF2022_VCC_CONUS"
+    LF2016_EVT_CONUS: "sources/landfire/LF2016_EVT_CONUS"
+    LF2016_FRI_CONUS: "sources/landfire/LF2016_FRI_CONUS"
+    LF2022_EVT_CONUS: "sources/landfire/LF2022_EVT_CONUS"
+    LF2022_VCC_CONUS: "sources/landfire/LF2022_VCC_CONUS"
+    LF2024_EVT_CONUS: "sources/landfire/LF2024_EVT_CONUS"
+    US SE Streams - FINAL: "sources/hydrography/US SE Streams - FINAL"
+    US SE Waterbodies Final: "sources/hydrography/US SE Waterbodies Final"
+    All_FL_Parcels: "sources/parcels/All_FL_Parcels"
+    FL_5_Co_Parcels.gdb: "sources/parcels/FL_5_Co_Parcels.gdb"
+    SE_rds100k: "sources/roads/SE_rds100k"
+    FL_5_Roads_fixed: "sources/roads/FL_5_Roads_fixed"
+    county_p010g.shp_nt00934: "sources/boundaries/county_p010g.shp_nt00934"
+    states_p010g.shp_nt00938: "sources/boundaries/states_p010g.shp_nt00938"
+    tl_2022_us_state: "sources/boundaries/tl_2022_us_state"
+    BdyAdm_LSRS_AdministrativeForest.gdb: "sources/boundaries/BdyAdm_LSRS_AdministrativeForest.gdb"
+    us_eco_l3: "sources/ecoregions/us_eco_l3"
+    us_eco_l3_state_boundaries: "sources/ecoregions/us_eco_l3_state_boundaries"
+    us_eco_l4: "sources/ecoregions/us_eco_l4"
+    us_eco_l4_state_boundaries: "sources/ecoregions/us_eco_l4_state_boundaries"
+    USGS-13-arcs-DEM: "sources/terrain/USGS-13-arcs-DEM"
+    OSM: "sources/osm/OSM"
+    USA Soils Map Units NRCS Polygon - ZIP ONE: "sources/soils/USA Soils Map Units NRCS Polygon - ZIP ONE"
+    TPO_NRUM_Data_Download: "sources/tpo/TPO_NRUM_Data_Download"
+    Harvest_level_guidance_from_TPO_reports_1999-2024.xlsx: "sources/tpo/Harvest_level_guidance_from_TPO_reports_1999-2024.xlsx"
+    FVS_SpeciesCrosswalk.xls: "sources/fvs/FVS_SpeciesCrosswalk.xls"
+    # repair/: raster repair working data on the drive
+    improved-rasters: "repair/improved-rasters"
+    raster_improvement_data: "repair/raster_improvement_data"
+    gee_raster_correct_data: "repair/gee_raster_correct_data"
+    # legacy/: earlier workflows. Two are renamed: the R prototype (TreeMap_Chaz on the
+    # drive) and the FVS GUI project copy; the hard-ownership run is lifted out of its parents.
+    TreeMap_Chaz: "legacy/Lowe_TreeMap_Chaz"
+    Artemis_project_fvs_copy: "legacy/Artemis_project_fvs_copy_no_management"
+    forest_condition_2026/FVS/FVS_Database_Runs/20260804_095846_Hard_Ownership_Boundaries: "legacy/20260804_095846_Hard_Ownership_Boundaries"
+    Masked Change: "legacy/Masked Change"
+    FL_5_Co_FIA.zip: "legacy/FL_5_Co_FIA.zip"
+    FL_5_Co_Streams.zip: "legacy/FL_5_Co_Streams.zip"
+    Management_intentions_paper_cm072326.docx: "reference/Management_intentions_paper_cm072326.docx"
+
+  # The pre-ADR-0007 bucket paths, copied to their group on 2026-12-04 and kept until
+  # `delete_after` so anything still reading them (the drive sync, unrebased worktrees,
+  # dated records) keeps working. Old bucket path -> new bucket path. After that date,
+  # `rclone purge` each old path and drop this block. bark-id and SETS data stay where
+  # their projects put them, outside this map.
+  retired:
+    delete_after: "2027-01-03"
+    moves:
+      SQLite_FIADB_ENTIRE: "sources/fia/SQLite_FIADB_ENTIRE"
+      TreeMap-2022: "sources/treemap/TreeMap-2022"
+      treemap: "sources/treemap"
+      RDS-2025-0045: "sources/ownership/RDS-2025-0045"
+      landfire: "sources/landfire"
+      "US SE Streams - FINAL": "sources/hydrography/US SE Streams - FINAL"
+      "US SE Waterbodies Final": "sources/hydrography/US SE Waterbodies Final"
+      All_FL_Parcels: "sources/parcels/All_FL_Parcels"
+      FL_5_Co_Parcels.gdb: "sources/parcels/FL_5_Co_Parcels.gdb"
+      SE_rds100k: "sources/roads/SE_rds100k"
+      FL_5_Roads_fixed: "sources/roads/FL_5_Roads_fixed"
+      county_p010g.shp_nt00934: "sources/boundaries/county_p010g.shp_nt00934"
+      states_p010g.shp_nt00938: "sources/boundaries/states_p010g.shp_nt00938"
+      tl_2022_us_state: "sources/boundaries/tl_2022_us_state"
+      BdyAdm_LSRS_AdministrativeForest.gdb: "sources/boundaries/BdyAdm_LSRS_AdministrativeForest.gdb"
+      us_eco_l3: "sources/ecoregions/us_eco_l3"
+      us_eco_l3_state_boundaries: "sources/ecoregions/us_eco_l3_state_boundaries"
+      us_eco_l4: "sources/ecoregions/us_eco_l4"
+      us_eco_l4_state_boundaries: "sources/ecoregions/us_eco_l4_state_boundaries"
+      USGS-13-arcs-DEM: "sources/terrain/USGS-13-arcs-DEM"
+      OSM: "sources/osm/OSM"
+      "USA Soils Map Units NRCS Polygon - ZIP ONE": "sources/soils/USA Soils Map Units NRCS Polygon - ZIP ONE"
+      TPO_NRUM_Data_Download: "sources/tpo/TPO_NRUM_Data_Download"
+      Harvest_level_guidance_from_TPO_reports_1999-2024.xlsx: "sources/tpo/Harvest_level_guidance_from_TPO_reports_1999-2024.xlsx"
+      FVS_SpeciesCrosswalk.xls: "sources/fvs/FVS_SpeciesCrosswalk.xls"
+      improved-rasters: "repair/improved-rasters"
+      raster_improvement_data: "repair/raster_improvement_data"
+      gee_raster_correct_data: "repair/gee_raster_correct_data"
+      regions: "repair/regions"
+      runs: "repair/runs"
+      Lowe_TreeMap_Chaz: "legacy/Lowe_TreeMap_Chaz"
+      Artemis_project_fvs_copy_no_management: "legacy/Artemis_project_fvs_copy_no_management"
+      "20260804_095846_Hard_Ownership_Boundaries": "legacy/20260804_095846_Hard_Ownership_Boundaries"
+      "Masked Change": "legacy/Masked Change"
+      FL_5_Co_FIA.zip: "legacy/FL_5_Co_FIA.zip"
+      FL_5_Co_Streams.zip: "legacy/FL_5_Co_Streams.zip"
+      artemis.duckdb: "legacy/artemis.duckdb"
+      artemis.duckdb.wal: "legacy/artemis.duckdb.wal"
+      "5_county_aoi_SQL_select.exp": "legacy/5_county_aoi_SQL_select.exp"
+      Management_intentions_paper_cm072326.docx: "reference/Management_intentions_paper_cm072326.docx"
 
 raw:
   treemap_2022:
@@ -80,10 +168,10 @@ raw:
 
   fia_sqlite:
     db:         "/mnt/d/SQLite_FIADB_ENTIRE/SQLite_FIADB_ENTIRE.db"
-    # The entire FIADB (70.7 GB) is on R2 at r2:artemis-r2/data/SQLite_FIADB_ENTIRE/. It is far
+    # The entire FIADB (70.7 GB) is on R2 at r2:artemis-r2/data/sources/fia/SQLite_FIADB_ENTIRE/. It is far
     # over ARTEMIS_R2_MAX_FETCH_MB, so fetch it once by hand into the cache, which mirrors /mnt/d:
     #   rclone copyto --multi-thread-streams 16 \
-    #     r2:artemis-r2/data/SQLite_FIADB_ENTIRE/SQLite_FIADB_ENTIRE.db \
+    #     r2:artemis-r2/data/sources/fia/SQLite_FIADB_ENTIRE/SQLite_FIADB_ENTIRE.db \
     #     data/r2_cache/SQLite_FIADB_ENTIRE/SQLite_FIADB_ENTIRE.db
     # then pass `--data-root data/r2_cache` to region_prep and `main.py leto`.
     # FVS-Ready tables present in this DB (no FIA2FVS conversion needed):
@@ -97,7 +185,7 @@ raw:
   fvs_species_crosswalk:
     xls:        "/mnt/d/FVS_SpeciesCrosswalk.xls"
     # FIA SPCD -> FVS species per variant (sheet EasternSpeciesTranslator, SN_Mapped_To), as
-    # LETO reads it. On R2 at r2:artemis-r2/data/FVS_SpeciesCrosswalk.xls (68 KB): `main.py
+    # LETO reads it. On R2 at r2:artemis-r2/data/sources/fvs/FVS_SpeciesCrosswalk.xls (68 KB): `main.py
     # leto --layout leto` fetches it into data/r2_cache/ when the drive is not mounted.
 
   landfire:
@@ -107,7 +195,7 @@ raw:
     vcc_tif:    "/mnt/d/LF2022_VCC_CONUS/LF2022_VCC_CONUS/Tif/LF2022_VCC_CONUS.tif"
     # Annual Disturbance 1999-2025 (Dist, not HDist; DOI 10.5066/P974JF8W): 27
     # LF<version>_Dist<yy>_CONUS/ folders, each with Tif/ and its own CSV_Data/ legend.
-    # Staged 2026-11-09 in the bucket (r2:artemis-r2/data/landfire/) and a local mirror;
+    # Staged 2026-11-09 in the bucket (r2:artemis-r2/data/sources/landfire/) and a local mirror;
     # not yet on the work laptop's drive. The add-back steps take it only when passed
     # --landfire-dist-dir (FL5 keeps its Obata/Hansen ages, ADR 0003); the legend test
     # reads it from here, or from ARTEMIS_LANDFIRE_DIST.
@@ -160,8 +248,8 @@ raw:
   Artemis_project_fvs_copy_no_management:
     # For outputs of FVS run from the Windows GUI, the only working interface with FVS so far.
     # Open with duckdb, summary csvs created 'fvs_trajectory.csv', 'fvs_stand_change.csv', and 'fvs_weighted_trajectory.csv'
-    # R2 exception: this directory is 'data/Artemis_project_fvs_copy_no_management/'
-    # in the bucket, not 'data/Artemis_project_fvs_copy/' as the drive paths below.
+    # In the bucket this directory is 'data/legacy/Artemis_project_fvs_copy_no_management/'
+    # (r2.renames), not 'Artemis_project_fvs_copy/' as the drive paths below.
     FVS_Data_db: "/mnt/d/Artemis_project_fvs_copy/FVS_Data.db"
     FVSOut_db: "/mnt/d/Artemis_project_fvs_copy/FVSOut.db"
 

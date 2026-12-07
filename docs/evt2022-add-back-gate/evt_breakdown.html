@@ -76,7 +76,7 @@ ul{margin:0;padding-left:20px;max-width:70ch} li{margin-block:4px}
   <p class="muted">Each filter is applied to the gated proposals, then the 5 ac MMU (8-connected) is re-run. The re-run reproduces the shipped add-back to within 45 ac. Target classes are Southeastern Ruderal Grassland (9823) and Ruderal Shrubland (9323). <em>Target lost to MMU</em> counts target pixels lost because a filter cut their patch below 5 ac.</p>
   <div class="tbl"><table id="scen"></table></div>
   <div class="note">
-    <div><strong>Adopted (V2):</strong> keep pasture/hay and the crop ban, and block Developed-Roads plus Developed Low, Medium and High Intensity (7296–7299). The full re-run with PR #94's county-improvement code added back 162,103 ac in 5,103 patches, within 34 ac of this estimate. Rasters: <code>r2:artemis-r2/data/raster_improvement_data/processed/improved-rasters-evt2022-gate-v2/aoi_5county</code>.</div>
+    <div><strong>Adopted (V2):</strong> keep pasture/hay and the crop ban, and block Developed-Roads plus Developed Low, Medium and High Intensity (7296–7299). The full re-run with PR #94's county-improvement code added back 162,103 ac in 5,103 patches, within 34 ac of this estimate. Rasters: <code>r2:artemis-r2/data/repair/raster_improvement_data/processed/improved-rasters-evt2022-gate-v2/aoi_5county</code>.</div>
     <div>An allowlist of natural and ruderal EVT classes gives exactly the same result as S3, so it isn't listed separately.</div>
     <div>Accuracy isn't re-estimated here. If the ~70% NAIP accuracy errors are mostly pasture and roadside pixels, S2/S3 remove most of them, but the label sample would need to be re-scored to confirm that.</div>
   </div>
@@ -101,7 +101,7 @@ ul{margin:0;padding-left:20px;max-width:70ch} li{margin-block:4px}
 <section>
   <h2>Method</h2>
   <ul class="muted">
-    <li>Run: <code>r2:artemis-r2/data/raster_improvement_data/processed/improved-rasters-evt2022-gated/aoi_5county</code>. Holes are <code>treemap2022_provenance</code> ∈ {2,3,4}, and add-back is {2,4} (849,926 px = 189,024 ac, matching <code>summary.json</code>).</li>
+    <li>Run: <code>r2:artemis-r2/data/repair/raster_improvement_data/processed/improved-rasters-evt2022-gated/aoi_5county</code>. Holes are <code>treemap2022_provenance</code> ∈ {2,3,4}, and add-back is {2,4} (849,926 px = 189,024 ac, matching <code>summary.json</code>).</li>
     <li>EVT is <code>LF2022_EVT_CONUS.tif</code> clipped to the run grid. It is pixel-aligned with the run, so no resampling was needed.</li>
     <li>Method bits: 1 bookends, 2 Obata, 4 Hansen. "≥2 methods" means bits 3, 5, 6 or 7.</li>
     <li>The MMU was re-run AOI-wide rather than per county with padding, which changes the result by 0.02%. The donor step is assumed to stamp every surviving patch.</li>

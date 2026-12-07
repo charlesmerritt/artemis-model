@@ -1,9 +1,8 @@
 """Regenerate data/index.md from the R2 bucket's object metadata.
 
-The catalog decays: the bucket mirrors a working drive, so folders appear, grow,
-and get renamed between snapshots. This rebuilds every measured fact — object
-counts, sizes, date ranges, contents, which folders the repo actually references
-— and carries the prose forward.
+The catalog decays: folders appear, grow and move between snapshots. This rebuilds
+every measured fact (object counts, sizes, which config key declares each row) and
+carries the prose forward.
 
 The split matters. Sizes are facts the bucket answers for; the "what it is"
 descriptions are knowledge nobody can rederive from a listing, so they are read
@@ -11,12 +10,13 @@ back out of the existing data/index.md and re-emitted against the same folder. A
 folder with no description yet is written as TODO rather than guessed at, and a
 folder that disappears takes its description with it.
 
-Classification is derived, not hand-maintained: a folder is a pipeline input if
-config/data_paths.yaml declares a path inside it (the config key is printed
-alongside), and otherwise it is grouped by whether anything in the repo mentions
-it at all.
+Sections follow the bucket's groups (ADR 0007): one row per item inside a group
+(per theme/item under sources/), with the config key that declares a path inside it.
+Anything outside the groups is listed as such, the paths `r2.retired` keeps until its
+delete date get their own table, and `r2.renames` is printed as the drive-to-bucket map.
 
-Usage:
+Usage (rclone reads the R2 keys from the environment, so export .env first):
+    set -a; . ./.env; set +a
     uv run python scripts/r2_index.py            # rewrite data/index.md
     uv run python scripts/r2_index.py --check    # exit 1 if it would change
 """
@@ -123,12 +123,68 @@ class Folder:
         return counter.most_common(n)
 
 
+# The bucket's groups (ADR 0007), in index order: the depth of a catalog row below the
+# group folder, the section title, and what the group holds.
+GROUPS = {
+    "sources": (2, "Sources", "External datasets, as published, filed by theme."),
+    "repair": (1, "Raster repair",
+               "ARTEMIS's TreeMap and ownership repair. `<artemis-data>/regions/X` and "
+               "`<artemis-data>/runs/X` are `repair/regions/X` and `repair/runs/X`."),
+    "Artemis_data": (0, "Repository data", "This repo's gitignored `data/` tree."),
+    "legacy": (1, "Legacy", "Earlier workflows, kept because code or records cite them."),
+    "reference": (1, "Reference", "Papers, figures and survey results."),
+    "other-projects": (1, "Other projects", "Data from projects other than ARTEMIS."),
+}
+
+
+# Themes catalogued as one row rather than one per item: LANDFIRE is 37 products and years.
+ROLLED_UP = {"sources/landfire"}
+
+
+def item_of(rel: str) -> str:
+    """The catalog row a bucket path (relative to the prefix) belongs to.
+
+    >>> item_of("sources/fia/SQLite_FIADB_ENTIRE/SQLite_FIADB_ENTIRE.db")
+    'sources/fia/SQLite_FIADB_ENTIRE'
+    >>> item_of("sources/fvs/FVS_SpeciesCrosswalk.xls")
+    'sources/fvs/FVS_SpeciesCrosswalk.xls'
+    >>> item_of("Artemis_data/runs/x/leto.json")
+    'Artemis_data'
+    >>> item_of("sources/landfire/LF2001_Dist01_CONUS/Tif/a.tif")
+    'sources/landfire'
+    >>> item_of("BarkNet 1.0 (Part 1 of 4).zip")
+    'BarkNet 1.0 (Part 1 of 4).zip'
+    """
+    parts = rel.split("/")
+    if parts[0] not in GROUPS:
+        return parts[0]
+    if "/".join(parts[:2]) in ROLLED_UP:
+        return "/".join(parts[:2])
+    depth = GROUPS[parts[0]][0] + 1
+    return "/".join(parts[:depth])
+
+
 def scan(root: str, names: list[str]) -> list[Folder]:
-    def one(name: str) -> Folder:
-        return Folder(name, rclone([*LIST_ARGS, f"{root}/{name}"]))
+    """One Folder per catalog row: group folders are split into their items."""
+    def one(name: str) -> str:
+        return rclone([*LIST_ARGS, f"{root}/{name}"])
 
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        return list(pool.map(one, names))
+        listings = dict(zip(names, pool.map(one, names)))
+    rows: dict[str, list[str]] = collections.defaultdict(list)
+    for name, listing in listings.items():
+        for line in listing.splitlines():
+            parts = line.split(";")
+            if len(parts) < 3:
+                continue
+            path, meta = ";".join(parts[:-2]), ";".join(parts[-2:])
+            if path.endswith("/"):
+                continue
+            rel = f"{name}/{path}"
+            item = item_of(rel)
+            sub = rel.removeprefix(item + "/") if rel != item else rel.rsplit("/", 1)[-1]
+            rows[item].append(f"{sub};{meta}")
+    return [Folder(item, "\n".join(lines)) for item, lines in rows.items()]
 
 
 def top_level(root: str) -> tuple[list[str], list[tuple[str, int]]]:
@@ -144,10 +200,10 @@ def top_level(root: str) -> tuple[list[str], list[tuple[str, int]]]:
 
 
 def config_keys(cfg: dict) -> dict[str, str]:
-    """Bucket folder (or root file) -> the data_paths key that declares it.
+    """Catalog row (or root file) -> the data_paths key that declares a path inside it.
 
-    Paths are mapped with the pipeline's own resolver, so a folder renamed or moved
-    in the bucket is attributed exactly as data_access will look for it.
+    Paths are mapped with the pipeline's own resolver, so a row is attributed exactly as
+    data_access will look for it.
     """
     drive = cfg["drive"].rstrip("/")
     root = bucket_root(cfg) + "/"
@@ -158,30 +214,16 @@ def config_keys(cfg: dict) -> dict[str, str]:
             for key, value in node.items():
                 walk(value, [*trail, key])
         elif isinstance(node, str) and node.startswith(drive + "/"):
-            head = data_access.remote_url(node).removeprefix(root).split("/")[0]
+            item = item_of(data_access.remote_url(node).removeprefix(root))
             # Keep the shallowest key, so a folder reads as "raw.landfire", not a leaf.
-            found.setdefault(head, ".".join(trail[:-1]) or ".".join(trail))
+            found.setdefault(item, ".".join(trail[:-1]) or ".".join(trail))
 
     walk(cfg.get("raw", {}), ["raw"])
     return found
 
 
-def referenced_in_repo(names: list[str]) -> dict[str, bool]:
-    """Whether anything tracked mentions each folder, ignoring the index and this script."""
-    ignored = {"data/index.md", "scripts/r2_index.py"}
-    hits = {}
-    for name in names:
-        proc = subprocess.run(
-            ["git", "grep", "-l", "-F", "--", name],
-            cwd=REPO_ROOT, capture_output=True, text=True,
-        )
-        files = {line for line in proc.stdout.splitlines() if line not in ignored}
-        hits[name] = bool(files)
-    return hits
-
-
 def existing_descriptions() -> dict[str, str]:
-    """Folder -> prose, recovered from the committed index so it survives a rebuild."""
+    """Row -> prose, recovered from the committed index so it survives a rebuild."""
     if not INDEX_PATH.exists():
         return {}
     descriptions = {}
@@ -191,7 +233,7 @@ def existing_descriptions() -> dict[str, str]:
         if match:
             name, text = match.group(1).rstrip("/"), match.group(2)
             # A trailing config-key column is regenerated, never carried over.
-            text = re.sub(r"\s*\|\s*`[\w.*]+`\s*$", "", text).strip()
+            text = re.sub(r"\s*\|\s*(`[\w.*]+`|—)\s*$", "", text).strip()
             if text and not text.startswith("**TODO**"):
                 descriptions[name] = text
     return descriptions
@@ -205,92 +247,83 @@ def gb(size: int) -> str:
     return f"{size / 1e3:.0f} KB"
 
 
-def render(folders: list[Folder], root_files: list[tuple[str, int]],
-           cfg: dict) -> tuple[str, list[str]]:
+def render(folders: list[Folder], cfg: dict) -> tuple[str, list[str]]:
     keys = config_keys(cfg)
     descriptions = existing_descriptions()
-    referenced = referenced_in_repo([f.name for f in folders])
-    by_size = sorted(folders, key=lambda f: -f.total)
+    retired = cfg["r2"].get("retired", {})
+    moves = retired.get("moves", {})
     todos: list[str] = []
 
-    total_objects = sum(f.count for f in folders) + len(root_files)
-    total_bytes = sum(f.total for f in folders) + sum(s for _, s in root_files)
-    repo_prefix = cfg["r2"]["repo_data_prefix"]
+    def top(f: Folder) -> str:
+        return f.name.split("/")[0]
+
+    live = [f for f in folders if top(f) not in moves]
+    total_objects = sum(f.count for f in live)
+    total_bytes = sum(f.total for f in live)
+    retired_bytes = sum(f.total for f in folders if top(f) in moves)
 
     def describe(name: str) -> str:
-        if name in descriptions:
-            return descriptions[name]
+        # The leaf fallback carries prose across a move into a group (ADR 0007).
+        text = descriptions.get(name) or descriptions.get(name.rsplit("/", 1)[-1])
+        if text:
+            return text
         todos.append(name)
         return TODO
 
-    def rows(group: list[Folder], with_key: bool) -> list[str]:
-        out = []
-        for f in group:
-            cells = [f"`{f.name}/`", gb(f.total), f"{f.count:,}", describe(f.name)]
-            if with_key:
-                cells.append(f"`{keys[f.name]}`" if f.name in keys else "—")
-            out.append("| " + " | ".join(cells) + " |")
+    def table(group: list[Folder]) -> list[str]:
+        out = ["| Folder | Size | Objects | What it is | Key |", "|---|--:|--:|---|---|"]
+        for f in sorted(group, key=lambda f: f.name):
+            key = f"`{keys[f.name]}`" if f.name in keys else "—"
+            out.append(f"| `{f.name}` | {gb(f.total)} | {f.count:,} | {describe(f.name)} | {key} |")
         return out
-
-    declared = [f for f in by_size if f.name in keys]
-    mirror = [f for f in by_size if f.name == repo_prefix]
-    seen = {f.name for f in declared + mirror}
-    known = [f for f in by_size if f.name not in seen and referenced[f.name]]
-    unknown = [f for f in by_size if f.name not in seen and not referenced[f.name]]
-
-    empties = [(f.name, p) for f in by_size for p in f.empty_files]
 
     lines = [
         f"# R2 bucket index — `{bucket_root(cfg)}`",
         "",
-        "Catalog of the object-storage mirror of the `/mnt/d` workstation drive:",
-        f"**{total_objects:,} objects, {total_bytes / 1e9:,.0f} GB**. Everything here is reachable",
-        f"without the drive — `{cfg['drive']}/<path>` is `{bucket_root(cfg)}/<path>` — and",
-        "`pipeline/data_access.py` resolves declared paths against whichever source answers.",
-        "See the header of [`config/data_paths.yaml`](../config/data_paths.yaml) for access commands.",
+        f"**{total_objects:,} objects, {total_bytes / 1e9:,.0f} GB**, grouped by role "
+        "([ADR 0007](../docs/adr/0007-r2-bucket-layout-by-role.md)), plus "
+        f"{retired_bytes / 1e9:,.0f} GB of retired copies. A declared",
+        f"`{cfg['drive']}/<folder>` path is found through `r2.renames` in",
+        "[`config/data_paths.yaml`](../config/data_paths.yaml) (table at the end), whose header has",
+        "the access commands; `pipeline/data_access.py` resolves it against the drive, then here.",
         "",
         f"Generated by [`scripts/r2_index.py`](../scripts/r2_index.py) on {date.today().isoformat()};",
         "every number below is measured. Descriptions are written by hand and carried",
         "across regenerations, so fill in any that say TODO rather than leaving them.",
         "",
-        "## Pipeline inputs",
-        "",
-        "Declared in `config/data_paths.yaml`; the config key is the last column.",
-        "",
-        "| Folder | Size | Objects | What it is | Key |",
-        "|---|--:|--:|---|---|",
-        *rows(declared, with_key=True),
-        "",
-        "## Repository data mirror",
-        "",
-        "| Folder | Size | Objects | What it is |",
-        "|---|--:|--:|---|",
-        *rows(mirror, with_key=False),
-        "",
-        "## Referenced by the repo, not by `data_paths.yaml`",
-        "",
-        "Named in a note, a research brief, or a notebook, but not declared as a path.",
-        "",
-        "| Folder | Size | Objects | What it is |",
-        "|---|--:|--:|---|",
-        *rows(known, with_key=False),
-        "",
-        "## Not referenced anywhere in the repo",
-        "",
-        "Adjacent or prior work, kept for provenance. Nothing tracked in git mentions these.",
-        "",
-        "| Folder | Size | Objects | What it is |",
-        "|---|--:|--:|---|",
-        *rows(unknown, with_key=False),
-        "",
-        "## Loose files at the bucket root",
-        "",
-        "| File | Size |",
-        "|---|--:|",
-        *[f"| `{name}` | {gb(size)} |" for name, size in root_files],
-        "",
     ]
+    for group, (_, title, blurb) in GROUPS.items():
+        members = [f for f in folders if top(f) == group]
+        if members:
+            lines += [f"## {title} — `{group}/`", "", blurb, "", *table(members), ""]
 
+    unfiled = [f for f in folders if top(f) not in GROUPS and top(f) not in moves]
+    if unfiled:
+        lines += [
+            "## Not in a group",
+            "",
+            "Left where another project put it and reads it from.",
+            "",
+            *table(unfiled),
+            "",
+        ]
+
+    old = [f for f in folders if top(f) in moves]
+    if old:
+        lines += [
+            f"## Retired paths — delete after {retired['delete_after']}",
+            "",
+            "Pre-ADR-0007 paths, copied to their group and kept until the date above",
+            "(`r2.retired` in `config/data_paths.yaml`). Read the new path.",
+            "",
+            "| Old path | Size | Objects | Now at |",
+            "|---|--:|--:|---|",
+            *[f"| {f.name} | {gb(f.total)} | {f.count:,} | `{moves[f.name]}` |"
+              for f in sorted(old, key=lambda f: f.name)],
+            "",
+        ]
+
+    empties = [(f.name, p) for f in folders if top(f) not in moves for p in f.empty_files]
     if empties:
         lines += [
             "## Zero-byte objects",
@@ -303,9 +336,18 @@ def render(folders: list[Folder], root_files: list[tuple[str, int]],
         ]
 
     lines += [
+        "## Drive to bucket",
+        "",
+        f"`r2.renames`: where each `{cfg['drive']}` folder or root file lives in the bucket.",
+        "",
+        "| Drive | Bucket |",
+        "|---|---|",
+        *[f"| {src} | `{dst}` |" for src, dst in sorted(cfg["r2"]["renames"].items())],
+        "",
         "## Refreshing this index",
         "",
         "```bash",
+        "set -a; . ./.env; set +a",
         "uv run python scripts/r2_index.py            # rewrite this file",
         "uv run python scripts/r2_index.py --check    # exit 1 if the bucket has drifted",
         "```",
@@ -320,13 +362,13 @@ def main() -> int:
                         help="report drift and exit 1 instead of writing")
     args = parser.parse_args()
 
-    data_access.load_dotenv()
     cfg = load_config()
     root = bucket_root(cfg)
     names, root_files = top_level(root)
     print(f"scanning {len(names)} folders under {root} ...", file=sys.stderr)
-    folders = scan(root, names)
-    rendered, todos = render(folders, root_files, cfg)
+    # A loose file at the root is a row of its own (it is retired or left in place).
+    folders = scan(root, names) + [Folder(name, f"{name};{size};-") for name, size in root_files]
+    rendered, todos = render(folders, cfg)
 
     current = INDEX_PATH.read_text() if INDEX_PATH.exists() else ""
     if args.check:

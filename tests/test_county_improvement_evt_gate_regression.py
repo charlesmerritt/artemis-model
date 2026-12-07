@@ -1,6 +1,6 @@
 """v1 through ``improve_county`` reproduces the published gated FL5 run, pixel for pixel.
 
-The published run (``r2:artemis-r2/data/raster_improvement_data/processed/
+The published run (``r2:artemis-r2/data/repair/raster_improvement_data/processed/
 improved-rasters-evt2022-gated/``) applied ``evt2022_agriculture_v1`` from a script outside
 this repo. Running the in-repo gate on the same inputs must give the same rasters.
 
