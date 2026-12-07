@@ -33,7 +33,6 @@ import pandas as pd
 
 from pipeline.s3_management import annealer
 from pipeline.s3_management import federal_split as fs
-from pipeline.s3_management import harvest_scheduler as hs
 from pipeline.s3_management import tpo_nrum as tn
 
 log = logging.getLogger("artemis")
