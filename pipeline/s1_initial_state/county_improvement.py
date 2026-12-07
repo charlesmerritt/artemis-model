@@ -79,7 +79,7 @@ import re
 import resource
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
@@ -166,6 +166,12 @@ class HoleModel(StrEnum):
     ZONES = "zones"     # its zone's model (region_inputs zones; a short zone folded upward)
 
 
+class ObataCoverage(StrEnum):
+    """Which Obata (geepipe lastDist) raster a recipe reads."""
+    SCENE = "scene"          # the --obata-tif given: FL5's releases read Landsat p17/r39 alone
+    STATEWIDE = "statewide"  # the region's obata.tif: one run per scene, nearest-centre (obata_scenes)
+
+
 @dataclass(frozen=True)
 class RecipeSettings:
     rule: ConsensusRule
@@ -173,6 +179,7 @@ class RecipeSettings:
     window: DisturbanceWindow
     min_acres: float   # accepted patches smaller than this are dropped
     hole_model: HoleModel = HoleModel.REGION
+    obata: ObataCoverage = ObataCoverage.SCENE
 
 
 class Recipe(StrEnum):
@@ -181,7 +188,8 @@ class Recipe(StrEnum):
     V2 = "v2"   # v1 with EVT gate v2 (and developed)
     V3 = "v3"   # v1 with EVT gate v3 (and 7997 pasture)
     V4 = "v4"   # bookends, or Obata and Hansen together; gate v3 and the quarry veto; 2012-2022
-    V5 = "v5"   # v4 with no minimum patch area and a hole model per EPA Level IV zone
+    V5 = "v5"   # v4 with no minimum patch area, a hole model per EPA Level IV zone and
+                #   statewide Obata
 
     @property
     def rule(self) -> ConsensusRule:
@@ -203,13 +211,18 @@ class Recipe(StrEnum):
     def hole_model(self) -> HoleModel:
         return RECIPES[self].hole_model
 
+    @property
+    def obata(self) -> ObataCoverage:
+        return RECIPES[self].obata
+
     def require(self, inputs: Inputs) -> None:
         """Raise unless ``inputs`` names every raster the recipe reads.
 
         Every recipe reads all three methods: a pending method would silently change the
         decision (``union`` without Obata) or fail deep in a county (``v4``'s rule).
         """
-        needed = REQUIRED_INPUTS + (ZONE_INPUTS if self.hole_model is HoleModel.ZONES else ())
+        needed = (REQUIRED_INPUTS + (OBATA_INPUT[self.obata],)
+                  + (ZONE_INPUTS if self.hole_model is HoleModel.ZONES else ()))
         missing = [name for name in needed if getattr(inputs, name) is None]
         if missing:
             raise ValueError(f"recipe {self} needs {', '.join(missing)}: none given")
@@ -229,10 +242,11 @@ RECIPES = {
     Recipe.V5: RecipeSettings(ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN,
                               EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4,
                               DisturbanceWindow.Y2012_2022, min_acres=0.0,
-                              hole_model=HoleModel.ZONES),
+                              hole_model=HoleModel.ZONES, obata=ObataCoverage.STATEWIDE),
 }
 # The bookends' AlphaEarth scores and model, the ownership repaired alongside, the detectors.
-REQUIRED_INPUTS = ("scored", "model", "ownership", "obata", "hansen")
+REQUIRED_INPUTS = ("scored", "model", "ownership", "hansen")
+OBATA_INPUT = {ObataCoverage.SCENE: "obata", ObataCoverage.STATEWIDE: "statewide_obata"}
 ZONE_INPUTS = ("zones", "zone_table", "zone_scored")   # and each zone's model under models/
 REGION_MODEL = "region"                 # zones.csv's model name for the region's own model
 
@@ -323,6 +337,14 @@ class Region:
     def zone_scored(self) -> Path:     # each pixel scored by its zone's model (v4 reads ``scored``)
         return self.dir / "hole_prob_similarity_zones.tif"
 
+    @property
+    def obata(self) -> Path:           # obata_scenes' mosaic of one geepipe run per WRS-2 scene
+        return self.dir / "obata.tif"
+
+    @property
+    def obata_scenes(self) -> Path:    # which scene each pixel's Obata came from
+        return self.dir / "obata_scenes.tif"
+
     def model_dir(self, model: str) -> Path:   # a zone model's sample, fit and scores
         return self.dir / "models" / model
 
@@ -352,6 +374,7 @@ class Inputs:
     model: Path | None = None
     ownership: Path | None = None
     obata: Path | None = None    # geepipe lastDist (disturbance year) on the TreeMap grid
+    statewide_obata: Path | None = None   # Region.obata, for ObataCoverage.STATEWIDE
     hansen: Path | None = None   # band 1 lossyear, band 2 treecover2000, on the TreeMap grid
     zones: Path | None = None        # Region.zones and Region.zone_table, for HoleModel.ZONES
     zone_table: Path | None = None
@@ -369,8 +392,13 @@ class Inputs:
         reads the Earth Engine export the releases read)."""
         region = Region(Path(region_dir))
         return cls(scored=region.scored, model=region.model, ownership=region.ownership,
-                   obata=obata, hansen=hansen or region.hansen, zones=region.zones,
+                   obata=obata, statewide_obata=region.obata, hansen=hansen or region.hansen,
+                   zones=region.zones,
                    zone_table=region.zone_table, zone_scored=region.zone_scored, **paths)
+
+    def obata_for(self, recipe: Recipe) -> Path | None:
+        """The Obata raster ``recipe`` reads."""
+        return getattr(self, OBATA_INPUT[recipe.obata])
 
     @property
     def vat(self) -> Path:
@@ -576,13 +604,13 @@ def county_dir(out_root: Path, fips: str) -> Path:
 
 
 def _method_masks(inputs: Inputs, grid: Grid, strata, hole, scored, gate,
-                  window: DisturbanceWindow) -> MethodMasks:
+                  window: DisturbanceWindow, obata: Path | None) -> MethodMasks:
     masks: dict[AddBackMethod, np.ndarray | None] = {
         AddBackMethod.BOOKENDS: scored_add_back(strata, hole, scored, gate, min_acres=0.0),
     }
-    if inputs.obata is not None:
+    if obata is not None:
         masks[AddBackMethod.OBATA_DISTURBANCE] = obata_rule(
-            read_on_grid(inputs.obata, grid, fill=0), window) & hole
+            read_on_grid(obata, grid, fill=0), window) & hole
     if inputs.hansen is not None:
         loss, cover = read_on_grid(inputs.hansen, grid, fill=0, indexes=[1, 2])
         masks[AddBackMethod.HANSEN_LOSS] = hansen_rule(loss, cover, window) & hole
@@ -673,7 +701,8 @@ def decide_on_grid(inputs: Inputs, grid: Grid, tm_nodata, *, recipe: Recipe,
     else:
         scored = read_on_grid(inputs.scored, grid, fill=0, indexes=[1, 2])
         gate = GatedScores.from_model_json(inputs.model)
-    masks = _method_masks(inputs, grid, strata, hole, scored, gate, recipe.window)
+    masks = _method_masks(inputs, grid, strata, hole, scored, gate, recipe.window,
+                          inputs.obata_for(recipe))
     nwos = read_on_grid(inputs.ownership, grid, fill=NWOS_NODATA)
     eligible = eligibility(evt[2022], legends[2022], recipe.evt_gate)
     r = improve_block(tm_ids, land, masks, strata, nwos, rule=recipe.rule, min_acres=recipe.min_acres,
@@ -1302,6 +1331,18 @@ def check_stitched(out_dir: Path, inputs: Inputs) -> dict:
     return record
 
 
+def missing_inputs(recipes: Sequence[Recipe], inputs: Inputs) -> list[str]:
+    """What ``recipes`` read that is not there: a flag never given, or a file not on disk."""
+    scene = [str(r) for r in recipes if r.obata is ObataCoverage.SCENE]
+    if scene and inputs.obata is None:
+        return [f"--obata-tif (recipes {', '.join(scene)})"]
+    zoned = any(r.hole_model is HoleModel.ZONES for r in recipes)
+    paths = [inputs.scored, inputs.model, inputs.ownership, inputs.hansen,
+             *dict.fromkeys(inputs.obata_for(r) for r in recipes),
+             *((inputs.zones, inputs.zone_table, inputs.zone_scored) if zoned else ())]
+    return [str(p) for p in paths if not p.exists()]
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1314,8 +1355,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     where.add_argument("--state", help="every county of a state, by postal code or FIPS (FL, 12)")
     parser.add_argument("--region-dir", type=Path, required=True,
                         help="the state's prepared inputs (region_inputs writes them)")
-    parser.add_argument("--obata-tif", type=Path, required=True,
-                        help="geepipe lastDist on the TreeMap grid; it reads 0 off its scene")
+    parser.add_argument("--obata-tif", type=Path, default=None,
+                        help="geepipe lastDist on the TreeMap grid, for v1-v4 (it reads 0 off its "
+                             "scene); v5 reads the region's obata.tif")
     parser.add_argument("--hansen-tif", type=Path, default=None,
                         help="override the region's hansen.tif")
     parser.add_argument("--data-root", type=Path, default=DATA_ROOT,
@@ -1337,11 +1379,7 @@ def main() -> None:
     shared = Inputs.at(args.data_root)
     inputs = Inputs.for_region(args.region_dir, obata=args.obata_tif, hansen=args.hansen_tif,
                                **{name: getattr(shared, name) for name in SHARED_SOURCES})
-    zoned = any(r.hole_model is HoleModel.ZONES for r in args.recipes)
-    absent = [str(p) for p in (inputs.scored, inputs.model, inputs.ownership, inputs.hansen,
-                               inputs.obata, *((inputs.zones, inputs.zone_table, inputs.zone_scored)
-                                               if zoned else ()))
-              if not p.exists()]
+    absent = missing_inputs(args.recipes, inputs)
     if absent:
         raise SystemExit(f"missing inputs (run region_inputs first): {absent}")
     fips = state_counties(inputs.counties, args.state) if args.state else (

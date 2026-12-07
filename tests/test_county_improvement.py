@@ -537,13 +537,14 @@ def test_every_recipe_refuses_inputs_missing_a_raster_it_reads(recipe):
 
     region = Inputs.for_region(Path("region"), obata=Path("o.tif"))
     recipe.require(region)
-    with pytest.raises(ValueError, match="obata"):
-        recipe.require(replace(region, obata=None))
+    obata_field = "statewide_obata" if recipe.obata.name == "STATEWIDE" else "obata"
+    with pytest.raises(ValueError, match=obata_field):
+        recipe.require(replace(region, **{obata_field: None}))
     with pytest.raises(ValueError, match="hansen"):
         recipe.require(replace(region, hansen=None))
     # No region: the AlphaEarth scores and model are per region, never Florida's by default.
     with pytest.raises(ValueError, match="scored, model, ownership"):
-        recipe.require(Inputs(obata=Path("o.tif"), hansen=Path("h.tif")))
+        recipe.require(Inputs(obata=Path("o.tif"), statewide_obata=Path("s.tif"), hansen=Path("h.tif")))
 
 
 def test_improve_county_checks_the_recipe_inputs_before_reading_anything(tmp_path):
@@ -592,13 +593,28 @@ def test_the_cli_has_no_flag_that_overrides_part_of_a_recipe(flag):
         parse_args([*DETECTORS, flag, "union"])
 
 
-def test_the_cli_needs_the_obata_raster_and_the_region_inputs():
+def test_the_cli_needs_the_region_inputs():
     from pipeline.s1_initial_state.county_improvement import parse_args
 
     with pytest.raises(SystemExit):
-        parse_args(["--region-dir", "region"])
-    with pytest.raises(SystemExit):
         parse_args(["--obata-tif", "o.tif"])
+
+
+def test_a_scene_recipe_needs_the_obata_tif_and_v5_the_regions_obata(tmp_path):
+    from pipeline.s1_initial_state.county_improvement import Region, missing_inputs
+
+    region = Region(tmp_path)
+    for path in (region.scored, region.model, region.ownership, region.hansen, region.zones,
+                 region.zone_table, region.zone_scored):
+        path.touch()
+    inputs = Inputs.for_region(tmp_path, obata=None)
+    assert missing_inputs([Recipe.V4], inputs) == ["--obata-tif (recipes v4)"]
+    assert missing_inputs([Recipe.V5], inputs) == [str(region.obata)]
+    region.obata.touch()
+    assert missing_inputs([Recipe.V5], inputs) == []
+    scene = tmp_path / "p17r39.tif"
+    with_scene = Inputs.for_region(tmp_path, obata=scene)
+    assert missing_inputs([Recipe.V4, Recipe.V5], with_scene) == [str(scene)]
 
 
 def test_the_cli_takes_a_county_list_or_a_state_not_both():
@@ -982,3 +998,29 @@ def test_each_zone_takes_the_thresholds_of_the_model_it_was_folded_into(tmp_path
     gates = zone_gates(tmp_path / "zones.csv", tmp_path / "hole_model.json")
     assert {z: (g.similarity_threshold, g.decision_threshold) for z, g in gates.items()} == {
         1: (0.9, 0.4), 2: (0.8, 0.6), 3: (0.7, 0.5)}
+
+
+def test_v5_reads_the_regions_statewide_obata_and_v1_to_v4_the_scene_given():
+    from dataclasses import replace
+
+    from pipeline.s1_initial_state.county_improvement import ObataCoverage
+
+    assert Recipe.V5.obata is ObataCoverage.STATEWIDE
+    assert {r.obata for r in (Recipe.V1, Recipe.V2, Recipe.V3, Recipe.V4)} == {ObataCoverage.SCENE}
+    region = Inputs.for_region(Path("/r/fl"), obata=Path("p17r39.tif"))
+    assert region.statewide_obata == Path("/r/fl/obata.tif")
+    assert region.obata_for(Recipe.V4) == Path("p17r39.tif")
+    assert region.obata_for(Recipe.V5) == Path("/r/fl/obata.tif")
+    # v5 runs without a scene raster; v4 does not run without one.
+    Recipe.V5.require(replace(region, obata=None))
+    with pytest.raises(ValueError, match="statewide_obata"):
+        Recipe.V5.require(replace(region, statewide_obata=None))
+    with pytest.raises(ValueError, match="obata"):
+        Recipe.V4.require(replace(region, obata=None))
+
+
+def test_the_obata_tif_flag_is_needed_only_by_a_scene_recipe():
+    from pipeline.s1_initial_state.county_improvement import parse_args
+
+    args = parse_args(["--region-dir", "r", "--recipe", "v5"])
+    assert args.obata_tif is None
