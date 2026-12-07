@@ -7,6 +7,9 @@ repo_root="$(git rev-parse --show-toplevel)"
 # The repository's rules and documentation are executable; run them before a commit
 # records a state that breaks them. Bypass once with `git commit --no-verify`.
 cd "$repo_root"
+# A hook inherits GIT_DIR, GIT_INDEX_FILE and the rest; tests that run git in a temporary repo
+# would otherwise commit onto this branch and rewrite the shared config (core.bare).
+unset $(git rev-parse --local-env-vars)
 uv run --quiet python scripts/check_conventions.py
 uv run --quiet python scripts/check_docs.py
 uv run --quiet pytest -q

@@ -17,7 +17,7 @@ Declared in `config/data_paths.yaml`; the config key is the last column.
 | Folder | Size | Objects | What it is | Key |
 |---|--:|--:|---|---|
 | `SQLite_FIADB_ENTIRE/` | 70.70 GB | 1 | Entire FIA database as one SQLite file, including the FVS-ready STANDINIT/TREEINIT tables | `raw.fia_sqlite` |
-| `landfire/` | 22.41 GB | 133 | LANDFIRE CONUS rasters grouped under one prefix: LF2022 EVT and VCC (the declared inputs), LF2024 EVT, and the pre-Remap LF2016 EVT and FRI with their source zips. LF2016 class codes differ from LF2022's | `raw.landfire` |
+| `landfire/` | 36.45 GB | 809 | LANDFIRE CONUS rasters grouped under one prefix: LF2022 EVT and VCC (the declared inputs), LF2024 EVT, and the pre-Remap LF2016 EVT and FRI with their source zips. LF2016 class codes differ from LF2022's. Also LANDFIRE Annual Disturbance 1999–2025, added 2026-11-09 and declared as `raw.landfire.dist_dir`: 27 `LF<version>_Dist<yy>_CONUS/` folders (`Dist99` is 1999) in the EVT layout, each with its own VAT and `CSV_Data/` legend; DIST_TYPE includes Clearcut, Harvest and Thinning. The grid, nodata and legend columns vary by version, so align before stacking years | `raw.landfire` |
 | `US SE Waterbodies Final/` | 18.03 GB | 178 | Southeast waterbodies/streams gdb; two tables carry 13 of the 18 GB | `raw.nhd` |
 | `All_FL_Parcels/` | 7.34 GB | 69 | Statewide Florida parcels with land-use class — a single 7.1 GB gdb table | `raw.parcels` |
 | `US SE Streams - FINAL/` | 6.51 GB | 990 | EPA NHDPlus 2022 snapshot, per-state stream geodatabases | `raw.nhd` |
@@ -41,7 +41,7 @@ Declared in `config/data_paths.yaml`; the config key is the last column.
 
 | Folder | Size | Objects | What it is |
 |---|--:|--:|---|
-| `Artemis_data/` | 1.66 GB | 55 | The repo's gitignored `data/` tree: `interim/` (`clearcut_ag`, `management_units_pilot`, `management_units_smoke_union`, `no_management_fl5co_fvs_output`, `similarity_finder`, `treemap_county_summary`) and `processed/no_management_fl5co_rasters`. Maps to `<repo>/data/`, not to `/mnt/d`. |
+| `Artemis_data/` | 2.21 GB | 51,486 | The repo's gitignored `data/` tree: `interim/` (`clearcut_ag`, `management_units_pilot`, `management_units_smoke_union`, `no_management_fl5co_fvs_output`, `similarity_finder`, `treemap_county_summary`) and `processed/no_management_fl5co_rasters`; and `runs/`, the runner's run folders (`leto`, `library` and their `qa/`): `fl5_v4_leto_173` (its `library` outputs, 51,112 FVS runs) and `fl5_v4_leto_173_merge` (#173's FL5 acceptance runs) and `leto_t3_qa_12125` (Union, the QA report and unit viewer demo of #166; `experiments/2026-11-09_leto-qa-t3/`). Maps to `<repo>/data/`, not to `/mnt/d`. |
 
 ## Referenced by the repo, not by `data_paths.yaml`
 
@@ -53,6 +53,7 @@ Named in a note, a research brief, or a notebook, but not declared as a path.
 | `OSM/` | 57.07 GB | 132 | OpenStreetMap for the South: `OSMsouth.gdb` (13.6 GB) plus the 24 GB `osm_data.gpkg` and 19 GB `north-america-latest.osm.pbf` that used to sit at the bucket root |
 | `USGS-13-arcs-DEM/` | 30.19 GB | 75 | USGS 3DEP 1/3 arc-second tiles covering Florida plus an 18 GB EPSG:5070 mosaic; the terrain input for management-unit delineation |
 | `20260804_095846_Hard_Ownership_Boundaries/` | 2.65 GB | 18 | LETO FVS run, 2026-08-04, from LETO's retired parcel-coded ownership: its `OWN_CODE` is not a Harris value, so nothing in ARTEMIS reads it. A 1.5 GB `Inputs/FVS_TreeInit.csv`, StandInit, PLT_CN weights and nine `Databases/FVS_Inventory_<Group>.db`. Lifted from `forest_condition_2026/FVS/FVS_Database_Runs/` on the drive |
+| `TPO_NRUM_Data_Download/` | 41.0 MB | 21 | USFS NRUM TPO data download for Florida, fetched 2026-11-19 from the public Box share: `Florida/Florida_<year>.xlsx` for 17 survey years (1997–2024), the data dictionary and years-by-state list under `docs/`, plus `SOURCE.md` and `SHA256SUMS`. `County Production` is long-format county × `OWNCD` × species × removal class × source × product, in MCF. Its county owner split is a survey-unit proration, not a county measurement (`docs/architecture/statewide-scheduling.md` §3.2) |
 | `pdf/` | 49.4 MB | 9 | Reference PDFs moved out of the bucket root: FVS DBS user guide, LAMPS (Bettinger), Florida silvicultural BMP manual, MTFCC codes, Climate-FVS report, stand-delineation and bark-ID papers |
 
 ## Not referenced anywhere in the repo

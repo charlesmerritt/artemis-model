@@ -94,6 +94,10 @@ class Prescription:
     notes: tuple[str, ...] = field(default_factory=tuple)
 
 
+# Unit classes that may only grow: offered `no_management` alone, never cut (ADR 0006).
+GROW_ONLY_UNIT_CLASSES = frozenset({"riparian", "non_timberland"})
+
+
 @lru_cache(maxsize=None)
 def load_regimes_config(path: str | None = None) -> dict:
     """Load and cache `config/management_regimes.yaml`."""

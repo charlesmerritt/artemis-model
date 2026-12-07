@@ -9,13 +9,28 @@ harvest volume follows observed TPO levels per owner group.
 ### The landscape
 
 **Management unit**:
-The smallest piece of landscape that carries one management decision. Delineated by LETO.
+The land that carries one management decision: one or more pieces LETO gives one ID.
 _Avoid_: Stand (FVS's word for the same object; use it only when naming an FVS input)
 
 **Owner class**:
-One of the seven forest classes of the Harris et al. (2025) ownership raster, RDS-2025-0045:
-family, corporate, tribal, federal, state, local, unknown.
+One of the seven forest classes of the NWOS ownership raster (Harris et al. 2025, RDS-2025-0045):
+family, corporate, tribal, federal, state, local, unknown. The authority on the land's status.
 _Avoid_: Ownership type, owner group, LETO owner code
+
+**Timberland**:
+Forest whose plot's dominant condition is forest land of site class 1–6, and whose forest type is
+not a non-timber forest type. An add-back is judged by its neighbour plot. Ownership never decides it.
+_Avoid_: Productive forest, commercial forest, eligible forest
+
+**Non-timberland**:
+Forest that is not timberland. It stays in the vegetation and grows, but its management units take
+only `no_management` and never count toward harvest. Riparian zones are grow-only too, and win
+where the two overlap.
+_Avoid_: Grow-only forest (riparian zones also only grow), reserved forest (FIA's reserved status is a land status; ARTEMIS reads land status from owner class), non-forest
+
+**Non-timber forest type**:
+A forest type that is never timberland whatever its site class: mangrove, melaleuca, palms.
+_Avoid_: Non-commercial type
 
 **Owner group**:
 One of the three groups the TPO harvest reports budget in — Private, Federal (NF), Other
@@ -52,7 +67,7 @@ _Avoid_: Library (unqualified; the trajectory library is FVS output)
 A published TreeMap pixel whose plot predates a harvest Landsat dates: trees on cut ground.
 
 **Cut year**:
-The year a Landsat detector dates a pixel's harvest.
+The year a detector (Obata, Hansen or LANDFIRE disturbance) dates a pixel's stand-replacing harvest.
 _Avoid_: Disturbance year (detectors also date burns, thins and site prep)
 
 **Stand age**:
@@ -61,6 +76,31 @@ _Avoid_: Age (unqualified), years since cut
 
 **Age source**:
 What set a pixel's stand age: a detector's cut year, or its bookend stratum's median.
+
+### Initial state
+
+**Parent stand**:
+One LETO segment: contiguous, similar pixels under one owner class, before the riparian and
+county splits; a segment's non-timberland pixels are a parent stand of their own. Its pieces
+are management units.
+_Avoid_: Segment, SEG
+
+**Donor plot**:
+An FIA plot whose TreeMap pixels fall inside a parent stand, weighted by its share of them.
+_Avoid_: Donor (unqualified; the neighbour plot and the young plot are not donor plots)
+
+**Representative plot**:
+A management unit's largest donor plot, once its parent stands' donor weights are combined by
+acreage. Under the plot layout, the unit runs on it.
+
+**Proximity group**:
+Small parent stands near each other that LETO gives one ID without changing their geometry.
+_Avoid_: BIO_MU, biological unit
+
+**Speckle**:
+A management unit under the minimum unit area once LETO has split parent stands; ARTEMIS
+merges it into a neighbour.
+_Avoid_: Sliver, salt and pepper
 
 ### Management
 
