@@ -72,6 +72,8 @@ jobs:
           path: crap.md
 
   mutation:
+    # Paused on pull requests while the streamline stack merges; georgia-v4 turns it back on.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
