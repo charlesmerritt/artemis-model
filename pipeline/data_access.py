@@ -13,7 +13,7 @@ Two mappings, both declared in the ``r2:`` block of ``data_paths.yaml``:
     /mnt/d/<folder>/<rel> ->  r2:artemis-r2/data/<renames[folder]>/<rel>
     <repo>/data/<rel>     ->  r2:artemis-r2/data/Artemis_data/<rel>
 
-The bucket is grouped by role (ADR 0006), so ``r2.renames`` maps every drive folder to
+The bucket is grouped by role (ADR 0007), so ``r2.renames`` maps every drive folder to
 its group (``TreeMap-2022`` -> ``sources/treemap/TreeMap-2022``); the longest matching
 key wins. The second mapping holds the repository's gitignored ``data/`` tree
 (pipeline interim and processed outputs) under ``Artemis_data/``.

@@ -1,4 +1,4 @@
-"""The bucket is grouped by role (ADR 0006): every drive path resolves into one of six groups.
+"""The bucket is grouped by role (ADR 0007): every drive path resolves into one of six groups.
 
 `r2.renames` in config/data_paths.yaml is the complete map from drive to bucket. A drive folder
 without an entry would resolve to `data/<folder>`, outside every group, and miss in the bucket.

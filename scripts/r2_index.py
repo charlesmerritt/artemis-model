@@ -10,7 +10,7 @@ back out of the existing data/index.md and re-emitted against the same folder. A
 folder with no description yet is written as TODO rather than guessed at, and a
 folder that disappears takes its description with it.
 
-Sections follow the bucket's groups (ADR 0006): one row per item inside a group
+Sections follow the bucket's groups (ADR 0007): one row per item inside a group
 (per theme/item under sources/), with the config key that declares a path inside it.
 Anything outside the groups is listed as such, the paths `r2.retired` keeps until its
 delete date get their own table, and `r2.renames` is printed as the drive-to-bucket map.
@@ -123,7 +123,7 @@ class Folder:
         return counter.most_common(n)
 
 
-# The bucket's groups (ADR 0006), in index order: the depth of a catalog row below the
+# The bucket's groups (ADR 0007), in index order: the depth of a catalog row below the
 # group folder, the section title, and what the group holds.
 GROUPS = {
     "sources": (2, "Sources", "External datasets, as published, filed by theme."),
@@ -263,7 +263,7 @@ def render(folders: list[Folder], cfg: dict) -> tuple[str, list[str]]:
     retired_bytes = sum(f.total for f in folders if top(f) in moves)
 
     def describe(name: str) -> str:
-        # The leaf fallback carries prose across a move into a group (ADR 0006).
+        # The leaf fallback carries prose across a move into a group (ADR 0007).
         text = descriptions.get(name) or descriptions.get(name.rsplit("/", 1)[-1])
         if text:
             return text
@@ -281,7 +281,7 @@ def render(folders: list[Folder], cfg: dict) -> tuple[str, list[str]]:
         f"# R2 bucket index — `{bucket_root(cfg)}`",
         "",
         f"**{total_objects:,} objects, {total_bytes / 1e9:,.0f} GB**, grouped by role "
-        "([ADR 0006](../docs/adr/0006-r2-bucket-layout-by-role.md)), plus "
+        "([ADR 0007](../docs/adr/0007-r2-bucket-layout-by-role.md)), plus "
         f"{retired_bytes / 1e9:,.0f} GB of retired copies. A declared",
         f"`{cfg['drive']}/<folder>` path is found through `r2.renames` in",
         "[`config/data_paths.yaml`](../config/data_paths.yaml) (table at the end), whose header has",
@@ -313,7 +313,7 @@ def render(folders: list[Folder], cfg: dict) -> tuple[str, list[str]]:
         lines += [
             f"## Retired paths — delete after {retired['delete_after']}",
             "",
-            "Pre-ADR-0006 paths, copied to their group and kept until the date above",
+            "Pre-ADR-0007 paths, copied to their group and kept until the date above",
             "(`r2.retired` in `config/data_paths.yaml`). Read the new path.",
             "",
             "| Old path | Size | Objects | Now at |",

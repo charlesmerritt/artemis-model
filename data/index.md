@@ -1,6 +1,6 @@
 # R2 bucket index — `r2:artemis-r2/data`
 
-**15,591 objects, 443 GB**, grouped by role ([ADR 0006](../docs/adr/0006-r2-bucket-layout-by-role.md)), plus 331 GB of retired copies. A declared
+**15,591 objects, 443 GB**, grouped by role ([ADR 0007](../docs/adr/0007-r2-bucket-layout-by-role.md)), plus 331 GB of retired copies. A declared
 `/mnt/d/<folder>` path is found through `r2.renames` in
 [`config/data_paths.yaml`](../config/data_paths.yaml) (table at the end), whose header has
 the access commands; `pipeline/data_access.py` resolves it against the drive, then here.
@@ -117,7 +117,7 @@ Left where another project put it and reads it from.
 
 ## Retired paths — delete after 2027-01-03
 
-Pre-ADR-0006 paths, copied to their group and kept until the date above
+Pre-ADR-0007 paths, copied to their group and kept until the date above
 (`r2.retired` in `config/data_paths.yaml`). Read the new path.
 
 | Old path | Size | Objects | Now at |

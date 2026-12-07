@@ -6,7 +6,7 @@
 # Alternative source — Cloudflare R2
 # ----------------------------------
 # The bucket `artemis-r2` holds this data under its `data/` prefix, grouped by role
-# (docs/adr/0006-r2-bucket-layout-by-role.md), not as a mirror of the drive:
+# (docs/adr/0007-r2-bucket-layout-by-role.md), not as a mirror of the drive:
 #
 #     sources/<theme>/   external datasets, as published (fia, treemap, landfire, ...)
 #     repair/            ARTEMIS raster repair: <artemis-data>/{regions,runs}/X is repair/{regions,runs}/X
@@ -104,7 +104,7 @@ r2:
     FL_5_Co_Streams.zip: "legacy/FL_5_Co_Streams.zip"
     Management_intentions_paper_cm072326.docx: "reference/Management_intentions_paper_cm072326.docx"
 
-  # The pre-ADR-0006 bucket paths, copied to their group on 2026-12-04 and kept until
+  # The pre-ADR-0007 bucket paths, copied to their group on 2026-12-04 and kept until
   # `delete_after` so anything still reading them (the drive sync, unrebased worktrees,
   # dated records) keeps working. Old bucket path -> new bucket path. After that date,
   # `rclone purge` each old path and drop this block. bark-id and SETS data stay where
