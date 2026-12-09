@@ -1,6 +1,6 @@
 # The R2 bucket is organized by role, not as a mirror of the drive
 
-**Status:** accepted, 2026-12-04. The old paths are retired, not deleted, until 2027-01-03.
+**Status:** accepted, 2026-12-04; amended 2026-12-09 (see the end). The old paths were deleted on 2026-12-09.
 
 ## Context
 
@@ -35,12 +35,13 @@ an old path is found by adding the prefix, and the renames table stays mechanica
   drive path that resolves outside a group.
 - **The bucket is not a mirror.** Syncing the drive to R2 would re-upload everything at the
   old paths, so that sync must stop or follow `renames`. Its owner handles this.
-- **Other projects' data stays where those projects put it.** That covers bark-id-experiment's
-  `Bark Images (UGA V1)/` and `BarkNet 1.0` zips, and the bucket-root `DINOv3/` and
-  `sets-result.zip`. The index lists them under "Not in a group".
-- **Nothing is deleted.** `legacy/` gets moved items. The pre-move paths are kept until
-  `r2.retired.delete_after`. That block in `config/data_paths.yaml` lists each old path and
-  its new home, and the index lists them too.
+- **Other projects' data goes under `other-projects/`** (amended 2026-12-09, the owner's call):
+  `DINOv3/` (from the bucket root), `BarkNet-1.0/` and bark-id's `sam_v1/` beside its raw
+  photos. bark-id-experiment's paths follow in that repo. `sets-result.zip` was deleted.
+- **Old paths are deleted once copied.** Kept at first until 2027-01-03 (`r2.retired`), all
+  39 were MD5-checked against their group copies and purged on 2026-12-09.
+- **Repo data no stage reads moves to `legacy/`** (2026-12-09). `r2.repo_data_renames` maps
+  those `<repo>/data/` paths there, longest key first, as `r2.renames` does for the drive.
 - **LANDFIRE is complete.** The 25 missing Disturbance years were restored from local.
 
 ## Considered options
@@ -49,16 +50,14 @@ an old path is found by adding the prefix, and the renames table stays mechanica
   folders flat at the top level, which is the incoherence being fixed.
 - **Rename leaves as well** (for example `SQLite_FIADB_ENTIRE` to `fiadb`). This would read
   better, but every historical reference would become a lookup instead of adding a prefix.
-- **Move the bark-id data into `other-projects/bark-id/`.** That project reads its own paths,
-  so the move is its decision.
+- **Leave the bark-id data at the root.** That project reads its own paths; its owner chose
+  to move them (2026-12-09).
 
 ## Consequences
 
 - `/mnt/d/X` is no longer `data/X`; `r2.renames` answers where it is. Each new drive folder
   needs a renames entry before it is uploaded.
-- Worktrees on branches without this change still resolve the old paths, and keep working
-  until 2027-01-03. They must be rebased before then.
+- Worktrees on branches without this change still resolve the old paths, which no longer
+  exist since 2026-12-09. Rebase them onto `main` to read from R2; `/mnt/d` reads are unaffected.
 - `weekly-artifact/` records keep their old paths. To read one, add the prefix from the
   "Drive to bucket" table in `data/index.md`.
-- After 2027-01-03: `rclone purge` each `r2.retired.moves` key, drop the block, and
-  regenerate the index.

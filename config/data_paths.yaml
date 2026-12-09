@@ -52,8 +52,22 @@ r2:
   prefix:       "data"
   endpoint_env: "RCLONE_CONFIG_R2_ENDPOINT"   # account-scoped URL; read from the env, not Git
 
-  # The repo's gitignored data/ tree: <repo>/data/X is <prefix>/Artemis_data/X.
+  # The repo's gitignored data/ tree: <repo>/data/X is <prefix>/Artemis_data/X,
+  # unless `repo_data_renames` files X elsewhere.
   repo_data_prefix: "Artemis_data"
+
+  # <repo>/data path -> bucket path, for repo data moved out of Artemis_data/. The
+  # longest matching key wins, as in `renames`. Moved to legacy/ on 2026-12-09: July FL5
+  # pilot and notebook outputs that no pipeline stage reads. The interim FVS output was a
+  # copy of the FVS project already in legacy/; its two files that differed were kept
+  # beside that copy under `.interim` names.
+  repo_data_renames:
+    interim/clearcut_ag: "legacy/clearcut_ag"
+    interim/management_units_pilot: "legacy/management_units_pilot"
+    interim/similarity_finder: "legacy/similarity_finder"
+    interim/no_management_fl5co_fvs_output: "legacy/Artemis_project_fvs_copy_no_management"
+    interim/no_management_fl5co_fvs_output/FVSProject.db: "legacy/Artemis_project_fvs_copy_no_management/FVSProject.interim.db"
+    interim/no_management_fl5co_fvs_output/FVSOnline.log: "legacy/Artemis_project_fvs_copy_no_management/FVSOnline.interim.log"
 
   # Drive path -> bucket path, one entry per drive folder or root file. Either side may
   # contain slashes; the longest matching key wins.
@@ -103,55 +117,6 @@ r2:
     FL_5_Co_FIA.zip: "legacy/FL_5_Co_FIA.zip"
     FL_5_Co_Streams.zip: "legacy/FL_5_Co_Streams.zip"
     Management_intentions_paper_cm072326.docx: "reference/Management_intentions_paper_cm072326.docx"
-
-  # The pre-ADR-0007 bucket paths, copied to their group on 2026-12-04 and kept until
-  # `delete_after` so anything still reading them (the drive sync, unrebased worktrees,
-  # dated records) keeps working. Old bucket path -> new bucket path. After that date,
-  # `rclone purge` each old path and drop this block. bark-id and SETS data stay where
-  # their projects put them, outside this map.
-  retired:
-    delete_after: "2027-01-03"
-    moves:
-      SQLite_FIADB_ENTIRE: "sources/fia/SQLite_FIADB_ENTIRE"
-      TreeMap-2022: "sources/treemap/TreeMap-2022"
-      treemap: "sources/treemap"
-      RDS-2025-0045: "sources/ownership/RDS-2025-0045"
-      landfire: "sources/landfire"
-      "US SE Streams - FINAL": "sources/hydrography/US SE Streams - FINAL"
-      "US SE Waterbodies Final": "sources/hydrography/US SE Waterbodies Final"
-      All_FL_Parcels: "sources/parcels/All_FL_Parcels"
-      FL_5_Co_Parcels.gdb: "sources/parcels/FL_5_Co_Parcels.gdb"
-      SE_rds100k: "sources/roads/SE_rds100k"
-      FL_5_Roads_fixed: "sources/roads/FL_5_Roads_fixed"
-      county_p010g.shp_nt00934: "sources/boundaries/county_p010g.shp_nt00934"
-      states_p010g.shp_nt00938: "sources/boundaries/states_p010g.shp_nt00938"
-      tl_2022_us_state: "sources/boundaries/tl_2022_us_state"
-      BdyAdm_LSRS_AdministrativeForest.gdb: "sources/boundaries/BdyAdm_LSRS_AdministrativeForest.gdb"
-      us_eco_l3: "sources/ecoregions/us_eco_l3"
-      us_eco_l3_state_boundaries: "sources/ecoregions/us_eco_l3_state_boundaries"
-      us_eco_l4: "sources/ecoregions/us_eco_l4"
-      us_eco_l4_state_boundaries: "sources/ecoregions/us_eco_l4_state_boundaries"
-      USGS-13-arcs-DEM: "sources/terrain/USGS-13-arcs-DEM"
-      OSM: "sources/osm/OSM"
-      "USA Soils Map Units NRCS Polygon - ZIP ONE": "sources/soils/USA Soils Map Units NRCS Polygon - ZIP ONE"
-      TPO_NRUM_Data_Download: "sources/tpo/TPO_NRUM_Data_Download"
-      Harvest_level_guidance_from_TPO_reports_1999-2024.xlsx: "sources/tpo/Harvest_level_guidance_from_TPO_reports_1999-2024.xlsx"
-      FVS_SpeciesCrosswalk.xls: "sources/fvs/FVS_SpeciesCrosswalk.xls"
-      improved-rasters: "repair/improved-rasters"
-      raster_improvement_data: "repair/raster_improvement_data"
-      gee_raster_correct_data: "repair/gee_raster_correct_data"
-      regions: "repair/regions"
-      runs: "repair/runs"
-      Lowe_TreeMap_Chaz: "legacy/Lowe_TreeMap_Chaz"
-      Artemis_project_fvs_copy_no_management: "legacy/Artemis_project_fvs_copy_no_management"
-      "20260804_095846_Hard_Ownership_Boundaries": "legacy/20260804_095846_Hard_Ownership_Boundaries"
-      "Masked Change": "legacy/Masked Change"
-      FL_5_Co_FIA.zip: "legacy/FL_5_Co_FIA.zip"
-      FL_5_Co_Streams.zip: "legacy/FL_5_Co_Streams.zip"
-      artemis.duckdb: "legacy/artemis.duckdb"
-      artemis.duckdb.wal: "legacy/artemis.duckdb.wal"
-      "5_county_aoi_SQL_select.exp": "legacy/5_county_aoi_SQL_select.exp"
-      Management_intentions_paper_cm072326.docx: "reference/Management_intentions_paper_cm072326.docx"
 
 raw:
   treemap_2022:

@@ -145,18 +145,23 @@ def remote_url(path) -> str | None:
 
     rel = _relative_to(absolute, Path(data_paths()["drive"]))
     if rel is not None:
-        renames = cfg.get("renames", {})
-        for source in sorted(renames, key=lambda key: len(Path(key).parts), reverse=True):
-            tail = _relative_to(rel, Path(source))
-            if tail is not None:
-                return "/".join([base, renames[source], *tail.parts])
-        return "/".join([base, *rel.parts])
+        return "/".join([base, *_renamed(rel, cfg.get("renames", {}), Path())])
 
     rel = _relative_to(absolute, repo_root() / "data")
     if rel is not None:
-        return "/".join([base, cfg["repo_data_prefix"], *rel.parts])
+        default = Path(cfg["repo_data_prefix"])
+        return "/".join([base, *_renamed(rel, cfg.get("repo_data_renames", {}), default)])
 
     return None
+
+
+def _renamed(rel: Path, renames: dict[str, str], default: Path) -> tuple[str, ...]:
+    """Bucket parts for ``rel``: the longest matching ``renames`` key wins, else ``default/rel``."""
+    for source in sorted(renames, key=lambda key: len(Path(key).parts), reverse=True):
+        tail = _relative_to(rel, Path(source))
+        if tail is not None:
+            return (renames[source], *tail.parts)
+    return (*default.parts, *rel.parts)
 
 
 def _run(argv: list[str], timeout_s: int) -> subprocess.CompletedProcess | None:
