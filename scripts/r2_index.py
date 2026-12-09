@@ -12,8 +12,9 @@ folder that disappears takes its description with it.
 
 Sections follow the bucket's groups (ADR 0007): one row per item inside a group
 (per theme/item under sources/), with the config key that declares a path inside it.
-Anything outside the groups is listed as such, the paths `r2.retired` keeps until its
-delete date get their own table, and `r2.renames` is printed as the drive-to-bucket map.
+Anything outside the groups is listed as such, old paths an `r2.retired` block keeps
+until its delete date (none since 2026-12-09) get their own table, and `r2.renames` is
+printed as the drive-to-bucket map.
 
 Usage (rclone reads the R2 keys from the environment, so export .env first):
     set -a; . ./.env; set +a
@@ -130,7 +131,9 @@ GROUPS = {
     "repair": (1, "Raster repair",
                "ARTEMIS's TreeMap and ownership repair. `<artemis-data>/regions/X` and "
                "`<artemis-data>/runs/X` are `repair/regions/X` and `repair/runs/X`."),
-    "Artemis_data": (0, "Repository data", "This repo's gitignored `data/` tree."),
+    "Artemis_data": (0, "Repository data",
+                     "This repo's gitignored `data/` tree, except the paths `r2.repo_data_renames` "
+                     "files under `legacy/`."),
     "legacy": (1, "Legacy", "Earlier workflows, kept because code or records cite them."),
     "reference": (1, "Reference", "Papers, figures and survey results."),
     "other-projects": (1, "Other projects", "Data from projects other than ARTEMIS."),
@@ -281,8 +284,9 @@ def render(folders: list[Folder], cfg: dict) -> tuple[str, list[str]]:
         f"# R2 bucket index — `{bucket_root(cfg)}`",
         "",
         f"**{total_objects:,} objects, {total_bytes / 1e9:,.0f} GB**, grouped by role "
-        "([ADR 0007](../docs/adr/0007-r2-bucket-layout-by-role.md)), plus "
-        f"{retired_bytes / 1e9:,.0f} GB of retired copies. A declared",
+        "([ADR 0007](../docs/adr/0007-r2-bucket-layout-by-role.md))"
+        + (f", plus {retired_bytes / 1e9:,.0f} GB of retired copies" if retired_bytes else "")
+        + ". A declared",
         f"`{cfg['drive']}/<folder>` path is found through `r2.renames` in",
         "[`config/data_paths.yaml`](../config/data_paths.yaml) (table at the end), whose header has",
         "the access commands; `pipeline/data_access.py` resolves it against the drive, then here.",
@@ -366,7 +370,7 @@ def main() -> int:
     root = bucket_root(cfg)
     names, root_files = top_level(root)
     print(f"scanning {len(names)} folders under {root} ...", file=sys.stderr)
-    # A loose file at the root is a row of its own (it is retired or left in place).
+    # A loose file at the root is a row of its own.
     folders = scan(root, names) + [Folder(name, f"{name};{size};-") for name, size in root_files]
     rendered, todos = render(folders, cfg)
 
