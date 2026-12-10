@@ -49,8 +49,9 @@ TreeMap holes before and after. Code that does not serve that single pipeline is
    Sequential, so expect several hours; rerun the same command to resume after a failure. If it
    is too slow, run models concurrently (one thread per model's `run_chain`, then the merge).
 2. **Statewide Obata** as in session 1's design: WRS-2 path/rows over FL, geepipe on
-   `perseus-gee`, `lastDist` on the TreeMap lattice, mosaic (latest year wins) as the region's
-   `obata.tif`; `--obata-tif` could then default to it.
+   `perseus-gee`, `lastDist` on the TreeMap lattice, mosaicked as the region's `obata.tif`.
+   Superseded 2026-12-07 (user): the mosaic takes each pixel from its nearest-centre scene, not
+   the latest year, and v5 reads it (`region_inputs obata`, `ObataCoverage`).
 3. `county_improvement --state FL --recipe v4 v5 --out-root runs/fl`: v4 resumes, v5 runs,
    compare writes both. Then rerun `experiments/2026-10-19_fl-statewide-leto` on the output.
 

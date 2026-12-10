@@ -35,7 +35,12 @@ and Stage B (:mod:`classify_holes`), then score every S3/S4 tile of the grid
 (:mod:`score_holes_statewide`). The model is regional: Florida's FL5 fit passes no Maine
 pixel. Maine's 72 tiles took about 90 minutes.
 
-Each output already in the folder is kept, so a stage resumes.
+``obata --geepipe-data <GEE-raster-correct>/data`` writes ``obata.tif`` (geepipe ``lastDist``
+on the grid), ``obata_scenes.tif`` and ``obata_scenes.json``: one geepipe run per Landsat
+WRS-2 scene over the state, each pixel from its nearest-centre covering scene
+(:mod:`obata_scenes`). It names the geepipe runs still missing. Recipe v5 reads it.
+
+Each output already in the folder is kept, so a stage resumes (``obata`` rewrites its own).
 """
 
 from __future__ import annotations
@@ -460,6 +465,47 @@ def fit_zone_models(region: Region, landfire: Path) -> None:
     merge_zone_scores(region, table)
 
 
+def write_obata(region: Region, grid: Grid, land: Iterable, candidates, runs: Path,
+                block_rows: int = BAND_ROWS) -> dict:
+    """``obata``: the region's Obata, each pixel from its nearest-centre scene's geepipe run."""
+    from pipeline.s1_initial_state import obata_scenes as obs
+
+    land = list(land)
+    plan = obs.plan(grid, land, candidates)
+    rasters = obs.require_runs(runs, [s.scene for s in plan.scenes])
+    profile = dict(driver="GTiff", width=grid.shape[1], height=grid.shape[0], count=1,
+                   crs=project_crs(), transform=grid.transform, tiled=True, blockxsize=512,
+                   blockysize=512, compress="deflate", BIGTIFF="IF_SAFER")
+    with rasterio.open(region.obata_scenes, "w", dtype="uint8", nodata=obs.NO_SCENE,
+                       **profile) as dst:
+        dst.write(plan.assignment, 1)
+    with rasterio.open(region.obata, "w", dtype="float32", nodata=obs.NODATA, predictor=3,
+                       **profile) as dst:
+        for r0 in range(0, grid.shape[0], block_rows):
+            n = min(block_rows, grid.shape[0] - r0)
+            block = Grid(grid.transform * Affine.translation(0, r0), (n, grid.shape[1]))
+            values = obs.mosaic_block(block, plan.assignment[r0:r0 + n], rasters)
+            dst.write(values, 1, window=Window(0, r0, grid.shape[1], n))
+    record = {"rule": "nearest covering scene centre", "uncovered_land_px": plan.uncovered_land_px,
+              "scenes": [{"index": i, "scene": str(s.scene), "run": obs.run_name(s.scene),
+                          "land_acres": round(px * ACRES_PER_PIXEL, 1),
+                          **obs.calibration(runs, s.scene)}
+                         for i, (s, px) in enumerate(zip(plan.scenes, plan.land_px))]}
+    (region.dir / "obata_scenes.json").write_text(json.dumps(record, indent=2))
+    return record
+
+
+def prepare_obata(state: str, region: Region, inputs: Inputs, geepipe_data: Path) -> dict:
+    """``obata`` on the region's strata grid, from geepipe's runs over the state's scenes."""
+    from pipeline.s1_initial_state import obata_scenes as obs
+
+    with rasterio.open(region.strata) as src:
+        grid = Grid(src.transform, src.shape)
+    land = list(state_geometries(inputs.counties, state))
+    candidates = obs.wrs2_candidates(geepipe_data / "raw/wrs2/WRS2_descending.shp", land)
+    return write_obata(region, grid, land, candidates, geepipe_data / "runs")
+
+
 def prepare_grid(state: str, region: Region, inputs: Inputs, tiles_dir: Path,
                  ownership_conus: Path) -> dict:
     """``grid``: the strata, Hansen and ownership rasters the region lacks."""
@@ -489,7 +535,7 @@ def prepare_grid(state: str, region: Region, inputs: Inputs, tiles_dir: Path,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stage", choices=["grid", "zones", "model"])
+    parser.add_argument("stage", choices=["grid", "zones", "model", "obata"])
     parser.add_argument("--region-dir", type=Path, required=True)
     parser.add_argument("--state", help="postal code or state FIPS (grid)")
     parser.add_argument("--hansen-tiles-dir", type=Path, default=None,
@@ -499,6 +545,8 @@ def main() -> None:
     parser.add_argument("--hole-model", type=HoleModel, default=HoleModel.REGION,
                         choices=list(HoleModel),
                         help="model: one for the region, or one per zone (run zones first)")
+    parser.add_argument("--geepipe-data", type=Path, default=None,
+                        help="obata: geepipe's data/ folder (runs/ and raw/wrs2/)")
     parser.add_argument("--per-role", type=int, default=PER_ROLE,
                         help="zones: sample points every role needs for a zone's own model")
     args = parser.parse_args()
@@ -520,6 +568,12 @@ def main() -> None:
         table = prepare_zones(args.state, region, Inputs.at(args.data_root),
                               args.data_root / ECOREGIONS_L4, args.per_role)
         print(table.drop(columns=["l4_name", "l3_name"]).to_string(index=False))
+        return
+    if args.stage == "obata":
+        if not (args.state and args.geepipe_data):
+            parser.error("obata needs --state and --geepipe-data")
+        print(json.dumps(prepare_obata(args.state, region, Inputs.at(args.data_root),
+                                       args.geepipe_data), indent=2))
         return
     landfire = args.data_root / "landfire"
     if args.hole_model is HoleModel.ZONES:
