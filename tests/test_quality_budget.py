@@ -26,6 +26,7 @@ def clock(monkeypatch):
         return spent == cost[module] * 60
 
     monkeypatch.setattr(quality, "clock", lambda: now[0])
+    monkeypatch.setattr(quality, "prune_mutants", lambda mutants, root: [])
     monkeypatch.setattr(quality, "run_mutmut", run_mutmut)
     monkeypatch.setattr(quality, "mutation_statuses",
                         lambda module: {f"{module}.x__mutmut_1": "killed"})

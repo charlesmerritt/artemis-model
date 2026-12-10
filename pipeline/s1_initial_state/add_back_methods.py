@@ -5,7 +5,7 @@ others do not share (``docs/improved-rasters-fl/presentation.html#methods``):
 
 - ``BOOKENDS``: LANDFIRE EVT 2016 and 2024 bracket the hole with forest evidence
   (S1/S2 outright, S3/S4 through the AlphaEarth gate). This is
-  :mod:`pipeline.s1_initial_state.statewide_repair`'s accepted add-back.
+  :mod:`pipeline.s1_initial_state.bookends`.
 - ``OBATA_DISTURBANCE``: the Landsat IFZ disturbance detector (Obata et al., ForestSAT
   2018) dates a stand-replacing cut 2010-2022.
 - ``HANSEN_LOSS``: UMD Global Forest Change records canopy loss 2001-2022 on ground that

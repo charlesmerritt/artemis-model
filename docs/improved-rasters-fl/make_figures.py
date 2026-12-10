@@ -51,8 +51,8 @@ from pipeline.s1_initial_state.county_improvement import (  # noqa: E402
     county_dir,
 )
 from pipeline.s1_initial_state.add_back_methods import METHOD_BIT  # noqa: E402
-from pipeline.s1_initial_state.finalize_add_back import ACRES_PER_PIXEL  # noqa: E402
-from pipeline.s1_initial_state.statewide_repair import FLGrid  # noqa: E402
+from pipeline.s1_initial_state.bookends import ACRES_PER_PIXEL  # noqa: E402
+from pipeline.s1_initial_state.county_improvement import Lattice  # noqa: E402
 from pipeline.s1_initial_state.young_stand_profiles import (  # noqa: E402
     ForestTypeGroup as FTG,
     forest_type_group,
@@ -158,7 +158,7 @@ def treemap_florida() -> dict:
     tif = INPUTS.treemap
     mapped = 0
     with rasterio.open(tif) as src:
-        window, transform = FLGrid(src.transform.c, src.transform.f).window(fl.bounds)
+        window, transform = Lattice(src.transform.c, src.transform.f).window(fl.bounds)
         for r0 in range(0, int(window.height), 1024):
             # The TreeMap footprint stops short of the Keys; rows past it hold no forest.
             h = min(1024, int(window.height) - r0, src.height - int(window.row_off) - r0)

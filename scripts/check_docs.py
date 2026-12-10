@@ -10,7 +10,7 @@ Three checks, each a rule about where knowledge lives in this repository:
 2. **References resolve.** A repo path cited from live code, config or docs — ``notes/<name>.md``,
    ``config/projection.yaml``, ``docs/architecture/presentation.html#schema`` — must exist,
    and a ``.html#id`` citation must name a real slide id. Dated records (``weekly-artifact/``,
-   ``weekly-summary/``, ``experiments/``, ``docs/meeting-*``) are exempt: they describe the
+   ``weekly-summary/``, ``experiments/``, ``docs/meeting-*``, ``research/code_quality/``) are exempt: they describe the
    tree as it was. To cite something that has since been deleted, write it as
    ``git show <commit>:<path>``.
 3. **Markdown is budgeted (advisory).** New ``.md`` files and files over their ceiling are
@@ -99,7 +99,9 @@ CHECK_REFERENCES_IN = {"keep", "generated"}
 # Paths code legitimately names before they exist: outputs a command writes.
 GENERATED_PATHS = {"config/fallback_treelists.lock.yaml"}
 
-DATED_RECORDS = ("weekly-artifact/", "weekly-summary/", "experiments/", "docs/meeting-")
+# research/code_quality/ holds captured tool output (CRAP, coverage, mutation runs) of past trees.
+DATED_RECORDS = ("weekly-artifact/", "weekly-summary/", "experiments/", "docs/meeting-",
+                 "research/code_quality/")
 NOT_IN_GIT = {"data", "fvs", "output", "outputs", ".venv"}
 TEXT_SUFFIXES = {".py", ".md", ".yaml", ".yml", ".sh", ".txt", ".toml", ".html", ".ipynb", ".R", ".json"}
 TEXT_NAMES = {"Dockerfile", ".gitattributes"}

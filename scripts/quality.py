@@ -36,6 +36,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -182,22 +183,56 @@ def mutation_score(counts: Counter) -> float | None:
 clock = time.monotonic
 
 
+MUTANTS = REPO_ROOT / "mutants"
+COLLECTION_FAILED = "Failed to collect list of tests"
+
+
+def prune_mutants(mutants: Path, root: Path) -> list[str]:
+    """Delete ``mutants/``'s copies of Python files ``root`` no longer has; return them.
+
+    mutmut copies the tree into ``mutants/`` but never removes a file from it. A cache
+    restored after a module and its tests were deleted still holds the old test, which
+    then fails pytest's collection for every file mutated.
+    """
+    if not mutants.is_dir():
+        return []
+    removed = []
+    for path in sorted(mutants.rglob("*.py*")):
+        rel = path.relative_to(mutants)
+        source = rel.with_suffix("") if rel.suffix == ".meta" else rel
+        if path.is_file() and source.suffix == ".py" and not (root / source).exists():
+            path.unlink()
+            removed.append(rel.as_posix())
+    return removed
+
+
 def run_mutmut(module: str, timeout: float | None) -> bool:
     """Mutate ``module``; ``False`` when ``timeout`` seconds ran out first.
 
     mutmut stores each mutant's result as it goes, so a run stopped here resumes from the
-    cache next time. Its whole process group is stopped, workers included.
+    cache next time. Its whole process group is stopped, workers included. mutmut exits 1
+    both when mutants survive and when it cannot collect the tests; only its output tells
+    them apart, and a run that tested nothing must not pass.
     """
-    proc = subprocess.Popen(["mutmut", "run", f"{module}.*"], cwd=REPO_ROOT, start_new_session=True)
-    try:
-        code = proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGTERM)
+    with tempfile.TemporaryFile("w+") as log:
+        proc = subprocess.Popen(["mutmut", "run", f"{module}.*"], cwd=REPO_ROOT,
+                                start_new_session=True, stdout=log, stderr=subprocess.STDOUT, text=True)
         try:
-            proc.wait(timeout=60)
+            code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+            code = None
+        log.seek(0)
+        output = log.read()
+    print(output, file=sys.stderr, flush=True)
+    if COLLECTION_FAILED in output:
+        sys.exit(f"mutmut could not collect the tests for {module}: see pytest's error above")
+    if code is None:
         return False
     if code not in (0, 1):
         sys.exit(f"mutmut failed on {module} (exit {code})")
@@ -218,6 +253,8 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     lines = [f"### Mutation testing — {scope}", "",
              "| File | Score | Killed | Survived | No tests | Timeout | Other |",
              "|---|---:|---:|---:|---:|---:|---:|"]
+    for stale in prune_mutants(MUTANTS, REPO_ROOT):
+        print(f"pruned stale mutants/{stale}", file=sys.stderr, flush=True)
     survivors, failing, unreached = [], [], []
     deadline = None if args.budget_minutes is None else clock() + 60 * args.budget_minutes
     for path in files:

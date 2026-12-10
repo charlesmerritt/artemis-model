@@ -6,8 +6,8 @@ Two entry points:
             ``sample_hole_points.py``.
 ``apply``   Take the linear model fitted by ``classify_holes.py`` and evaluate it
             server-side over the whole AOI, downloading a 30 m probability +
-            similarity raster that ``finalize_add_back.py`` then masks to the
-            TreeMap holes to produce the final add-back decision.
+            similarity raster. ``score_holes_statewide`` is the same over a
+            region's strata grid; ``bookends.scored_add_back`` decides with it.
 
 Leakage rule (enforced, not advisory)
 -------------------------------------
@@ -117,9 +117,18 @@ def annual_embedding(ee, year: int, region=None):
     )
 
 
+def points_bounds(points: pd.DataFrame) -> tuple[float, float, float, float]:
+    """(west, south, east, north) in degrees around the points' ``lon``/``lat``."""
+    return (float(points.lon.min()), float(points.lat.min()),
+            float(points.lon.max()), float(points.lat.max()))
+
+
 def sample_year(ee, points: pd.DataFrame, year: int) -> pd.DataFrame:
-    """Return a (len(points), 64) frame of embedding bands for `year`, index-aligned."""
-    image = annual_embedding(ee, year)
+    """Return a (len(points), 64) frame of embedding bands for `year`, index-aligned.
+
+    The mosaic is filtered to the points' own bounds, so points outside the FL5 AOI sample too.
+    """
+    image = annual_embedding(ee, year, ee.Geometry.Rectangle(list(points_bounds(points))))
     out = []
     for start in range(0, len(points), CHUNK):
         block = points.iloc[start:start + CHUNK]

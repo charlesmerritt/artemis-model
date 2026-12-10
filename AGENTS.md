@@ -45,6 +45,13 @@ county. In the East, though, each county's owner split is its FIA survey unit's,
 removals: Florida has four share vectors, one per unit. Never score a county's owner groups
 against it. `MCFVOL` is thousand cuft. See `docs/architecture/statewide-scheduling.md` §0, §3.2.
 
+### The AlphaEarth hole model is regional; Obata covers one Landsat scene
+`county_improvement` reads one region folder (`--region-dir`, written by `region_inputs`): strata,
+Hansen, ownership, `hole_model.json` and its scores. Never run a region on another's model:
+Florida's (fit on FL5 only) passes no Maine pixel. Obata reads 0 off Landsat p17/r39, so v4 is
+bookends only there. Warp Hansen with `region_inputs` (exact centres); `gdalwarp` defaults moved
+2% of Maine's treecover pixels.
+
 ### Mutation runs require successful collection and a fresh cache
 After collection fails or tests change, rebuild the `mutants/` workspace before measuring.
 `scripts/quality.py mutate` can exit successfully with an undefined score after failure;

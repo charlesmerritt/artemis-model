@@ -1,7 +1,6 @@
 """County-by-county improvement: the pure core, the grid reads, and the stitch."""
 
 import inspect
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +16,8 @@ from pipeline.s1_initial_state.county_improvement import (
     DisturbanceWindow,
     Grid,
     TREE_COLUMNS,
+    DATA_ROOT,
+    Recipe,
     TreeMapProvenance as TP,
     aoi_patch_count,
     county_summary,
@@ -45,7 +46,7 @@ PX = 0.2224  # acres per pixel
 
 
 def block(tm, land=None, bookends=None, obata=None, nwos=None, strata=None, eligible=None,
-          veto=None, **kw):
+          veto=None, hansen=None, **kw):
     tm = np.array(tm, dtype=np.uint32)
     land = np.ones(tm.shape, dtype=bool) if land is None else np.array(land, dtype=bool)
     # Default S2 (tree at both bookends): donor as is, provenance 2.
@@ -53,6 +54,7 @@ def block(tm, land=None, bookends=None, obata=None, nwos=None, strata=None, elig
     masks = MethodMasks({
         AddBackMethod.BOOKENDS: None if bookends is None else np.array(bookends, dtype=bool),
         AddBackMethod.OBATA_DISTURBANCE: None if obata is None else np.array(obata, dtype=bool),
+        AddBackMethod.HANSEN_LOSS: None if hansen is None else np.array(hansen, dtype=bool),
     })
     nwos = np.full(tm.shape, 3, dtype=np.uint8) if nwos is None else np.array(nwos, dtype=np.uint8)
     kw.setdefault("rule", ConsensusRule.UNION)
@@ -172,8 +174,8 @@ def test_county_summary_counts_added_back_acres_by_mode_and_both_as_holes():
     whole = (slice(None), slice(None))
     s = county_summary("12003", r, np.zeros(r.provenance.shape, dtype=np.uint8),
                        np.ones(r.provenance.shape, dtype=bool), whole,
-                       np.zeros(r.provenance.shape, dtype=bool), ConsensusRule.UNION, 0.0, "all_forest", 63,
-                       pd.DataFrame(patches), evt_gate=EvtGatePolicy.NONE)
+                       np.zeros(r.provenance.shape, dtype=bool), Recipe.V1, 0.0, "all_forest", 63,
+                       pd.DataFrame(patches))
     assert s["added_back_acres"] == pytest.approx(round(3 * PX, 1))
     assert s["added_back_acres_by_mode"] == {"scaled_young": round(2 * PX, 1),
                                              "donor_as_is": round(1 * PX, 1)}
@@ -264,9 +266,8 @@ def test_county_summary_records_the_gate_and_what_it_rejected():
     whole = (slice(None), slice(None))
     shape = r.provenance.shape
     s = county_summary("12003", r, np.zeros(shape, dtype=np.uint8), np.ones(shape, dtype=bool),
-                       whole, np.zeros(shape, dtype=bool), ConsensusRule.UNION, 0.0, "all_forest",
-                       63, pd.DataFrame(r.assignments.assign(county_pixels=1)),
-                       evt_gate=EvtGatePolicy.AGRICULTURE_V1)
+                       whole, np.zeros(shape, dtype=bool), Recipe.V1, 0.0, "all_forest",
+                       63, pd.DataFrame(r.assignments.assign(county_pixels=1)))
     assert s["evt_gate"] == {"policy": "evt2022_agriculture_v1",
                              "raw_proposal_acres": round(3 * PX, 1),
                              "rejected_acres": round(2 * PX, 1),
@@ -348,14 +349,14 @@ def test_without_a_veto_nothing_is_patch_rejected():
 
 
 def test_county_summary_counts_patch_rejected_acres_apart_from_the_mmu_drop():
-    r = block([[7, 0, 0, 7, 0, 7]], bookends=[[0, 1, 1, 0, 1, 0]], veto=[[0, 0, 0, 0, 0, 1]])
+    none = [[0, 0, 0, 0, 0, 0]]
+    r = block([[7, 0, 0, 7, 0, 7]], bookends=[[0, 1, 1, 0, 1, 0]], obata=none, hansen=none,
+              veto=[[0, 0, 0, 0, 0, 1]], rule=Recipe.V4.rule)
     whole = (slice(None), slice(None))
     shape = r.provenance.shape
     s = county_summary("12003", r, np.zeros(shape, dtype=np.uint8), np.ones(shape, dtype=bool),
-                       whole, np.zeros(shape, dtype=bool), ConsensusRule.UNION, 0.0, "all_forest",
-                       63, pd.DataFrame(r.assignments.assign(county_pixels=2)),
-                       evt_gate=EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4,
-                       window=DisturbanceWindow.Y2012_2022)
+                       whole, np.zeros(shape, dtype=bool), Recipe.V4, 0.0, "all_forest",
+                       63, pd.DataFrame(r.assignments.assign(county_pixels=2)))
     assert s["evt_gate"]["patch_rejected_acres"] == round(PX, 1)
     assert s["added_back_acres"] == round(2 * PX, 1)
     # From the rounded acres, as the published v1 and v4 summaries computed it.
@@ -387,37 +388,11 @@ def test_the_detector_rules_default_to_the_2012_window():
 
 def test_improve_county_defaults_to_the_v4_decision():
     defaults = {k: p.default for k, p in inspect.signature(improve_county).parameters.items()}
-    assert defaults["rule"] is ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN
-    assert defaults["evt_gate"] is EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4
-    assert defaults["window"] is DisturbanceWindow.Y2012_2022
+    assert defaults["recipe"] is Recipe.V4
 
 
-def test_the_cli_runs_the_v4_decision_by_default(tmp_path, monkeypatch):
-    seen = {}
-
-    def improve(fips, inputs, out_root, **kw):
-        seen.update(kw)
-        return {"county": "Alachua", "hole_acres": 0, "added_back_acres": 0,
-                "published_forest_acres": 0, "improved_forest_acres": 0,
-                "added_back_acres_by_mode": {"scaled_young": 0}}
-
-    monkeypatch.setattr(ci, "improve_county", improve)
-    monkeypatch.setattr(ci, "stitch", lambda *a, **k: {})
-    monkeypatch.setattr(sys, "argv", ["county_improvement", "--counties", "12001", "--out-root",
-                                      str(tmp_path), "--obata-tif", "o.tif", "--hansen-tif", "h.tif"])
-    ci.main()
-    assert seen["rule"] is ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN
-    assert seen["evt_gate"] is EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4
-    assert seen["window"] is DisturbanceWindow.Y2012_2022
 
 
-def test_the_v4_rule_refuses_a_run_without_both_detectors_before_reading_anything(tmp_path):
-    # The county layer does not exist: reading it first would fail some other way.
-    inputs = Inputs(counties=tmp_path / "missing.shp", obata=tmp_path / "lastDist.tif")
-    with pytest.raises(ValueError, match="hansen_loss"):
-        improve_county("12001", inputs, tmp_path)
-    with pytest.raises(ValueError, match="obata_disturbance"):
-        improve_county("12001", Inputs(counties=tmp_path / "missing.shp"), tmp_path)
 
 
 def test_patch_rejections_and_the_window_sum_into_the_aoi_total():
@@ -536,3 +511,474 @@ def test_the_stitch_records_donors_that_establish_nothing(tmp_path, monkeypatch)
     assert result["tree_list_rows"] == {"donor_as_is": 1}           # donor 77's rows never read
     assert result["unestablished_donors"] == [
         {"TM_ID": "66", "establishment_mode": "scaled_young", "acres": round(15 * PX, 1)}]
+# ── recipes ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_v4_is_bookends_or_both_detectors_behind_the_quarry_gate_in_2012_2022():
+    assert Recipe.V4.rule is ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN
+    assert Recipe.V4.evt_gate is EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4
+    assert Recipe.V4.window is DisturbanceWindow.Y2012_2022
+
+
+@pytest.mark.parametrize("recipe, gate", [
+    (Recipe.V1, EvtGatePolicy.AGRICULTURE_V1),
+    (Recipe.V2, EvtGatePolicy.AGRICULTURE_DEVELOPED_V2),
+    (Recipe.V3, EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_V3),
+])
+def test_v1_to_v3_are_the_union_in_the_published_window_behind_their_own_gate(recipe, gate):
+    assert recipe.rule is ConsensusRule.UNION
+    assert recipe.window is DisturbanceWindow.PUBLISHED
+    assert recipe.evt_gate is gate
+
+
+@pytest.mark.parametrize("recipe", list(Recipe))
+def test_every_recipe_refuses_inputs_missing_a_raster_it_reads(recipe):
+    from dataclasses import replace
+
+    region = Inputs.for_region(Path("region"), obata=Path("o.tif"))
+    recipe.require(region)
+    with pytest.raises(ValueError, match="obata"):
+        recipe.require(replace(region, obata=None))
+    with pytest.raises(ValueError, match="hansen"):
+        recipe.require(replace(region, hansen=None))
+    # No region: the AlphaEarth scores and model are per region, never Florida's by default.
+    with pytest.raises(ValueError, match="scored, model, ownership"):
+        recipe.require(Inputs(obata=Path("o.tif"), hansen=Path("h.tif")))
+
+
+def test_improve_county_checks_the_recipe_inputs_before_reading_anything(tmp_path):
+    from pipeline.s1_initial_state.county_improvement import improve_county
+
+    inputs = Inputs(obata=tmp_path / "o.tif", counties=tmp_path / "no_such.shp")
+    with pytest.raises(ValueError, match="hansen"):
+        improve_county("12003", inputs, tmp_path, recipe=Recipe.V4)
+
+
+def test_the_county_summary_and_manifest_name_the_recipe():
+    none = [[0, 0, 0]]
+    r = block([[7, 0, 7]], bookends=[[0, 1, 0]], obata=none, hansen=none, rule=Recipe.V4.rule)
+    whole = (slice(None), slice(None))
+    shape = r.provenance.shape
+    s = county_summary("12003", r, np.zeros(shape, dtype=np.uint8), np.ones(shape, dtype=bool),
+                       whole, np.zeros(shape, dtype=bool), Recipe.V4, 0.0, "all_forest", 63,
+                       pd.DataFrame(r.assignments.assign(county_pixels=1)))
+    assert s["recipe"] == "v4"
+    assert s["rule"] == "bookends_or_obata_and_hansen"
+    assert s["evt_gate"]["policy"] == "evt2022_agriculture_developed_pasture_quarry_v4"
+    assert s["disturbance_window"] == "2012_2022"
+    total = sum_county_summaries([s, s])
+    assert total["recipe"] == "v4"
+    assert run_manifest(total, Inputs())["recipe"] == "v4"
+
+
+# ── the command line ────────────────────────────────────────────────────────────────────
+
+DETECTORS = ["--obata-tif", "o.tif", "--region-dir", "region"]
+
+
+def test_the_cli_runs_v4_unless_told_otherwise():
+    from pipeline.s1_initial_state.county_improvement import parse_args
+
+    assert parse_args(DETECTORS).recipes == [Recipe.V4]
+    assert parse_args([*DETECTORS, "--recipe", "v1"]).recipes == [Recipe.V1]
+    assert parse_args([*DETECTORS, "--recipe", "v1", "v4"]).recipes == [Recipe.V1, Recipe.V4]
+
+
+@pytest.mark.parametrize("flag", ["--rule", "--evt-gate", "--disturbance-window", "--min-acres"])
+def test_the_cli_has_no_flag_that_overrides_part_of_a_recipe(flag):
+    from pipeline.s1_initial_state.county_improvement import parse_args
+
+    with pytest.raises(SystemExit):
+        parse_args([*DETECTORS, flag, "union"])
+
+
+def test_the_cli_needs_the_obata_raster_and_the_region_inputs():
+    from pipeline.s1_initial_state.county_improvement import parse_args
+
+    with pytest.raises(SystemExit):
+        parse_args(["--region-dir", "region"])
+    with pytest.raises(SystemExit):
+        parse_args(["--obata-tif", "o.tif"])
+
+
+def test_the_cli_takes_a_county_list_or_a_state_not_both():
+    from pipeline.s1_initial_state.county_improvement import parse_args
+
+    assert parse_args([*DETECTORS, "--state", "FL"]).state == "FL"
+    assert parse_args([*DETECTORS, "--counties", "12003", "12023"]).counties == ["12003", "12023"]
+    with pytest.raises(SystemExit):
+        parse_args([*DETECTORS, "--state", "FL", "--counties", "12003"])
+
+
+def test_region_inputs_come_from_the_region_folder_and_hansen_can_be_overridden():
+    a = Inputs.for_region(Path("/r/fl"), obata=Path("/o.tif"))
+    assert (a.scored, a.model, a.ownership, a.hansen) == (
+        Path("/r/fl/hole_prob_similarity.tif"), Path("/r/fl/hole_model.json"),
+        Path("/r/fl/us_forest_ownership.tif"), Path("/r/fl/hansen.tif"))
+    assert a.obata == Path("/o.tif")
+    b = Inputs.for_region(Path("/r/fl"), obata=Path("/o.tif"), hansen=Path("/ee/hansen_aoi.tif"))
+    assert b.hansen == Path("/ee/hansen_aoi.tif")
+
+
+def test_the_stitch_is_named_for_the_state_or_the_number_of_counties():
+    from pipeline.s1_initial_state.county_improvement import stitch_name
+
+    assert stitch_name("FL", ["12001"] * 67) == "fl_statewide"
+    assert stitch_name(None, ["12003", "12023", "12047", "12121", "12125"]) == "aoi_5county"
+
+
+def _write_counties(path: Path):
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    gpd.GeoDataFrame(
+        {"ADMIN_FIPS": ["12003", "12001", "23001"], "STATE": ["FL", "FL", "ME"],
+         "STATE_FIPS": ["12", "12", "23"], "NAME": ["Baker", "Alachua", "Androscoggin"]},
+        geometry=[box(0, 0, 3000, 3000), box(3000, 0, 9000, 6000), box(0, 9000, 300, 9300)],
+        crs=5070).to_file(path)
+
+
+def test_a_state_is_its_counties_by_postal_code_or_fips_in_fips_order(tmp_path):
+    from pipeline.s1_initial_state.county_improvement import state_counties
+
+    shp = tmp_path / "counties.shp"
+    _write_counties(shp)
+    assert state_counties(shp, "FL") == ["12001", "12003"]
+    assert state_counties(shp, "fl") == ["12001", "12003"]
+    assert state_counties(shp, "23") == ["23001"]
+    with pytest.raises(ValueError, match="ZZ"):
+        state_counties(shp, "ZZ")
+
+
+# ── the multi-county run ────────────────────────────────────────────────────────────────
+
+
+def test_counties_run_largest_grid_first_and_the_oversized_ones_alone():
+    from pipeline.s1_initial_state.county_improvement import run_batches
+
+    big, rest = run_batches({"a": 30_000_000, "b": 5_000_000, "c": 9_000_000, "d": 25_000_000},
+                            big_px=20_000_000)
+    assert big == ["a", "d"]
+    assert rest == ["c", "b"]
+
+
+def test_county_grid_pixels_count_the_padded_grid_each_county_runs_on(tmp_path):
+    from pipeline.s1_initial_state.county_improvement import PAD_PX, county_grid_pixels
+
+    shp = tmp_path / "counties.shp"
+    _write_counties(shp)
+    sizes = county_grid_pixels(shp, ["12003", "12001"])
+    # Snapping to the lattice can add a pixel each way; the count is for ordering only.
+    assert sizes["12003"] == (101 + 2 * PAD_PX) ** 2
+    assert sizes["12001"] == (201 + 2 * PAD_PX) ** 2
+
+
+def test_a_county_is_done_once_a_run_logged_ok_and_left_its_summary(tmp_path):
+    import json
+
+    from pipeline.s1_initial_state.county_improvement import county_dir, done_counties, log_run
+
+    for fips, status, recipe in (("12001", "error", "v4"), ("12001", "ok", "v4"),
+                                 ("12003", "ok", "v4"), ("12005", "error", "v4"),
+                                 ("12007", "ok", "v3")):
+        log_run(tmp_path, {"fips": fips, "status": status, "recipe": recipe})
+    for fips in ("12001", "12005", "12007"):
+        county_dir(tmp_path, fips).mkdir(parents=True)
+        (county_dir(tmp_path, fips) / "summary.json").write_text(json.dumps({}))
+    assert done_counties(tmp_path, Recipe.V4) == {"12001"}
+    assert done_counties(tmp_path, Recipe.V3) == {"12007"}
+
+
+def test_a_failing_county_is_logged_with_its_traceback_not_raised(tmp_path, monkeypatch):
+    from pipeline.s1_initial_state import county_improvement as ci
+
+    def boom(*a, **k):
+        raise RuntimeError("no LANDFIRE here")
+
+    monkeypatch.setattr(ci, "improve_county", boom)
+    record = ci.run_county("12003", Recipe.V4, Inputs(), tmp_path)
+    assert record["fips"] == "12003" and record["recipe"] == "v4"
+    assert record["status"] == "error" and "no LANDFIRE here" in record["error"]
+
+
+def test_a_county_run_records_what_it_added_back(tmp_path, monkeypatch):
+    from pipeline.s1_initial_state import county_improvement as ci
+
+    monkeypatch.setattr(ci, "improve_county", lambda *a, **k: {
+        "added_back_acres": 12.5, "patches": 3, "pad_px": 64})
+    record = ci.run_county("12003", Recipe.V4, Inputs(), tmp_path)
+    assert record["status"] == "ok"
+    assert (record["added_back_acres"], record["patches"], record["pad_px"]) == (12.5, 3, 64)
+    assert record["seconds"] >= 0 and record["peak_rss_gb"] > 0
+
+
+def test_the_stitch_refuses_to_run_until_every_county_is_done(tmp_path):
+    from pipeline.s1_initial_state.county_improvement import county_dir, stitch
+
+    county_dir(tmp_path, "12001").mkdir(parents=True)
+    (county_dir(tmp_path, "12001") / "summary.json").write_text("{}")
+    with pytest.raises(ValueError, match="12003"):
+        stitch(["12001", "12003"], tmp_path, Inputs(), "aoi_2county")
+
+
+def test_a_county_window_snaps_outward_to_whole_pixels_of_the_treemap_lattice():
+    from pipeline.s1_initial_state.county_improvement import Lattice
+
+    lattice = Lattice(left=-2361585.0, top=3177435.0)
+    bounds = (796752.36627286, 252185.03139664, 1609016.51443515, 961154.43793337)
+    window, transform = lattice.window(bounds)
+    west, north = transform * (0, 0)
+    east, south = transform * (window.width, window.height)
+    assert west <= bounds[0] and south <= bounds[1]
+    assert east >= bounds[2] and north >= bounds[3]
+    assert (west - lattice.left) % 30 == 0 and (lattice.top - north) % 30 == 0
+
+
+def test_stamp_donors_leaves_unresolved_patches_as_holes():
+    from pipeline.s1_initial_state.county_improvement import stamp_donors
+
+    donor = np.array([[0, 0, 7], [0, 0, 0]], dtype=np.uint32)
+    labels = np.array([[1, 1, 0], [2, 2, 0]], dtype=np.int32)
+    recovered = stamp_donors(donor, labels, pd.DataFrame({"donor_tm_id": [42, pd.NA]}, index=[1, 2]))
+    assert np.array_equal(recovered, [[True, True, False], [False, False, False]])
+    assert np.array_equal(donor, [[42, 42, 7], [0, 0, 0]])
+
+
+def test_the_stitch_refuses_counties_decided_under_different_recipes(tmp_path):
+    import json
+
+    from pipeline.s1_initial_state.county_improvement import county_dir, stitch
+
+    for fips, recipe in (("12001", "v4"), ("12003", "v3")):
+        county_dir(tmp_path, fips).mkdir(parents=True)
+        (county_dir(tmp_path, fips) / "summary.json").write_text(json.dumps({"recipe": recipe}))
+    with pytest.raises(ValueError, match="v3.*v4|v4.*v3"):
+        stitch(["12001", "12003"], tmp_path, Inputs(), "aoi_2county")
+
+
+def test_the_check_compares_the_mosaic_with_treemap_and_its_summary(tmp_path):
+    import json
+
+    t = Affine(30, 0, -2361585.0 + 300, 0, -30, 3177435.0 - 300)
+    profile = dict(driver="GTiff", height=1, width=4, count=1, crs="EPSG:5070", transform=t)
+    with rasterio.open(tmp_path / "tm.tif", "w", dtype="uint32", nodata=0, **profile) as dst:
+        dst.write(np.array([[[5, 6, 0, 0]]], dtype=np.uint32))
+    out = tmp_path / "fl_statewide"
+    out.mkdir()
+    with rasterio.open(out / "treemap2022_published.tif", "w", dtype="uint32", nodata=0, **profile) as dst:
+        dst.write(np.array([[[5, 7, 0, 0]]], dtype=np.uint32))      # one pixel differs
+    with rasterio.open(out / "treemap2022_provenance.tif", "w", dtype="uint8", nodata=OUTSIDE,
+                       **profile) as dst:
+        dst.write(np.array([[[TP.PUBLISHED, TP.PUBLISHED, TP.ADDED_BACK, TP.ADDED_BACK_YOUNG]]],
+                           dtype=np.uint8))
+    (out / "summary.json").write_text(json.dumps({"added_back_acres": round(2 * PX, 1)}))
+    from pipeline.s1_initial_state.county_improvement import check_stitched
+
+    record = check_stitched(out, Inputs(treemap=tmp_path / "tm.tif"))
+    assert record["published_px"] == 2 and record["published_differs_from_treemap_px"] == 1
+    assert record["raster_added_back_acres"] == record["summary_added_back_acres"] == round(2 * PX, 1)
+    assert json.loads((out / "check.json").read_text()) == record
+
+
+def test_the_shared_sources_sit_under_one_data_root():
+    a = Inputs.at(Path("/data"), obata=Path("/o.tif"))
+    assert a.treemap == Path("/data/TreeMap-2022/Data/TreeMap2022_CONUS.tif")
+    assert a.tree_table == Path("/data/TreeMap-2022/Data/TreeMap2022_CONUS_Tree_Table.csv")
+    assert a.landfire == Path("/data/landfire")
+    assert a.counties == Path("/data/county_p010g.shp_nt00934/countyp010g.shp")
+    assert a.obata == Path("/o.tif")
+    assert Inputs.at(DATA_ROOT) == Inputs()
+
+
+def test_the_cli_reads_the_shared_sources_from_the_data_root():
+    from pipeline.s1_initial_state.county_improvement import parse_args
+
+    assert parse_args(DETECTORS).data_root == DATA_ROOT
+    assert parse_args([*DETECTORS, "--data-root", "/mirror"]).data_root == Path("/mirror")
+
+
+@pytest.mark.parametrize("recipe", [Recipe.V1, Recipe.V2, Recipe.V3, Recipe.V4])
+def test_the_published_recipes_drop_accepted_patches_under_5_acres(recipe):
+    assert recipe.min_acres == 5.0
+
+
+def test_each_recipe_runs_in_its_own_folder_under_the_out_root():
+    from pipeline.s1_initial_state.county_improvement import recipe_root
+
+    assert recipe_root(Path("/runs"), Recipe.V4) == Path("/runs/v4")
+    assert recipe_root(Path("/runs"), Recipe.V1) == Path("/runs/v1")
+
+
+# ── holes before and after ──────────────────────────────────────────────────────────────
+
+
+def test_holes_before_are_every_hole_and_after_only_the_ones_left_unmapped():
+    from pipeline.s1_initial_state.county_improvement import hole_masks
+
+    prov = np.array([[TP.WATER, TP.PUBLISHED, TP.ADDED_BACK, TP.UNMAPPED_LAND,
+                      TP.ADDED_BACK_YOUNG, OUTSIDE]], dtype=np.uint8)
+    before, after = hole_masks(prov)
+    assert before.tolist() == [[False, False, True, True, True, False]]
+    assert after.tolist() == [[False, False, False, True, False, False]]
+
+
+def test_the_hole_count_is_by_county_zone_stratum_and_recipe():
+    from pipeline.s1_initial_state.county_improvement import hole_pixels
+
+    u8 = lambda rows: np.array(rows, dtype=np.uint8)  # noqa: E731
+    provenance = {Recipe.V1: u8([[2, 2, 4, 3, 1, 3]]),
+                  Recipe.V4: u8([[3, 2, 4, 3, 1, 3]])}
+    strata = u8([[3, 3, 1, 3, 0, 4]])
+    county = np.array([[1, 1, 1, 2, 2, 2]], dtype=np.uint16)
+    zone = np.array([[7, 7, 7, 7, 7, 9]], dtype=np.uint16)
+    table = hole_pixels(provenance, strata, county, zone).set_index(
+        ["county", "zone", "stratum", "recipe"]).sort_index()
+    assert table.loc[(1, 7, 3, "v1")].tolist() == [2, 2, 0]   # before, added, remaining
+    assert table.loc[(1, 7, 3, "v4")].tolist() == [2, 1, 1]
+    assert table.loc[(1, 7, 1, "v4")].tolist() == [1, 1, 0]
+    assert table.loc[(2, 7, 3, "v4")].tolist() == [1, 0, 1]
+    assert table.loc[(2, 9, 4, "v1")].tolist() == [1, 0, 1]
+    assert len(table) == 8                               # no row for the published pixel
+    assert list(table.columns) == ["before_px", "added_px", "remaining_px"]
+
+
+def test_recipes_that_disagree_on_the_holes_before_are_refused():
+    from pipeline.s1_initial_state.county_improvement import hole_pixels
+
+    zeros = np.zeros((1, 2), dtype=np.uint16)
+    with pytest.raises(ValueError, match="holes"):
+        hole_pixels({Recipe.V1: np.array([[3, 1]], dtype=np.uint8),
+                     Recipe.V4: np.array([[3, 3]], dtype=np.uint8)},
+                    np.zeros((1, 2), dtype=np.uint8), zeros, zeros)
+
+
+def test_the_hole_table_sums_bands_into_acres_and_names_counties_and_zones():
+    from pipeline.s1_initial_state.county_improvement import hole_table
+
+    band = pd.DataFrame({"county": [1, 1, 2], "zone": [7, 7, 0], "stratum": [3, 3, 4],
+                         "recipe": ["v4", "v4", "v4"], "before_px": [10, 5, 4],
+                         "added_px": [6, 1, 0], "remaining_px": [4, 4, 4]})
+    table = hole_table([band], ["12001", "12003"], {7: "75a"})
+    assert table.to_dict("records") == [
+        {"county_fips": "12001", "zone": "75a", "stratum": "S3", "recipe": "v4",
+         "before_acres": round(15 * PX, 4), "added_acres": round(7 * PX, 4),
+         "remaining_acres": round(8 * PX, 4)},
+        {"county_fips": "12003", "zone": "none", "stratum": "S4", "recipe": "v4",
+         "before_acres": round(4 * PX, 4), "added_acres": 0.0,
+         "remaining_acres": round(4 * PX, 4)}]
+
+
+def _mosaic(path, values, transform, nodata=OUTSIDE):
+    profile = dict(driver="GTiff", height=values.shape[0], width=values.shape[1], count=1,
+                   crs="EPSG:5070", transform=transform, dtype=values.dtype, nodata=nodata)
+    with rasterio.open(path, "w", **profile) as dst:
+        dst.write(values, 1)
+
+
+def test_compare_writes_holes_before_and_after_and_the_table(tmp_path):
+    import geopandas as gpd
+    import json
+    from shapely.geometry import box
+
+    from pipeline.s1_initial_state.county_improvement import compare_runs
+
+    t = Affine(30, 0, 0, 0, -30, 120)
+    runs = {}
+    for recipe, row in ((Recipe.V1, [2, 2, 4, 3]), (Recipe.V4, [3, 2, 4, 3])):
+        run = tmp_path / str(recipe) / "aoi_2county"
+        run.mkdir(parents=True)
+        _mosaic(run / "treemap2022_provenance.tif", np.array([row] * 4, dtype=np.uint8), t)
+        _mosaic(run / "bookend_strata.tif", np.array([[3, 3, 1, 3]] * 4, dtype=np.uint8), t)
+        runs[recipe] = run
+    counties = tmp_path / "counties.gpkg"
+    gpd.GeoDataFrame({"ADMIN_FIPS": ["12001", "12003"]},
+                     geometry=[box(0, 0, 60, 120), box(60, 0, 120, 120)],
+                     crs="EPSG:5070").to_file(counties)
+    out = tmp_path / "compare"
+    total = compare_runs(runs, counties, ["12001", "12003"], out, zones=None, band_rows=3)
+
+    with rasterio.open(out / "holes_before.tif") as src:
+        assert src.read(1).tolist() == [[1, 1, 1, 1]] * 4
+    with rasterio.open(out / "holes_after_v4.tif") as src:
+        assert src.read(1).tolist() == [[1, 0, 0, 1]] * 4
+    table = pd.read_csv(out / "holes_by_county_zone_stratum.csv", dtype={"county_fips": str})
+    v4 = table[(table["recipe"] == "v4") & (table["county_fips"] == "12001")]
+    assert v4["before_acres"].sum() == pytest.approx(8 * PX, abs=1e-3)
+    assert v4["remaining_acres"].sum() == pytest.approx(4 * PX, abs=1e-3)
+    assert total["v1"]["remaining_acres"] == round(4 * PX, 1)
+    assert total["v4"] == {"before_acres": round(16 * PX, 1), "added_acres": round(8 * PX, 1),
+                           "remaining_acres": round(8 * PX, 1)}
+    assert json.loads((out / "holes_summary.json").read_text())["recipes"] == total
+
+
+def test_compare_refuses_runs_on_different_grids(tmp_path):
+    from pipeline.s1_initial_state.county_improvement import compare_runs
+
+    for recipe, x in ((Recipe.V1, 0), (Recipe.V4, 30)):
+        run = tmp_path / str(recipe)
+        run.mkdir()
+        _mosaic(run / "treemap2022_provenance.tif", np.full((2, 2), 3, dtype=np.uint8),
+                Affine(30, 0, x, 0, -30, 60))
+    with pytest.raises(ValueError, match="grid"):
+        compare_runs({r: tmp_path / str(r) for r in (Recipe.V1, Recipe.V4)}, tmp_path / "c.shp",
+                     ["12001"], tmp_path / "out", zones=None)
+
+
+def test_the_compare_stage_is_part_of_a_full_run():
+    from pipeline.s1_initial_state.county_improvement import Stage
+
+    assert Stage("compare") is Stage.COMPARE
+
+
+def test_a_region_names_its_zones_by_level_iv_code(tmp_path):
+    from pipeline.s1_initial_state.county_improvement import Region
+
+    region = Region(tmp_path)
+    assert region.zone_labels() == {}
+    pd.DataFrame({"zone_id": [1, 2], "l4_code": ["75a", "65p"]}).to_csv(region.zone_table, index=False)
+    assert region.zone_labels() == {1: "75a", 2: "65p"}
+    assert region.zones == tmp_path / "zones.tif"
+
+
+def test_v5_is_v4_with_no_minimum_patch_area_and_a_hole_model_per_zone():
+    from pipeline.s1_initial_state.county_improvement import HoleModel
+
+    assert (Recipe.V5.rule, Recipe.V5.evt_gate, Recipe.V5.window) == (
+        Recipe.V4.rule, Recipe.V4.evt_gate, Recipe.V4.window)
+    assert Recipe.V5.min_acres == 0.0
+    assert Recipe.V5.hole_model is HoleModel.ZONES
+    assert {r.hole_model for r in (Recipe.V1, Recipe.V2, Recipe.V3, Recipe.V4)} == {HoleModel.REGION}
+
+
+def test_a_zoned_recipe_refuses_inputs_without_the_zones():
+    from dataclasses import replace
+
+    region = Inputs.for_region(Path("/r/fl"), obata=Path("o.tif"))
+    assert (region.zones, region.zone_table, region.zone_scored) == (
+        Path("/r/fl/zones.tif"), Path("/r/fl/zones.csv"),
+        Path("/r/fl/hole_prob_similarity_zones.tif"))   # never the region model's scores
+    Recipe.V5.require(region)
+    Recipe.V4.require(replace(region, zones=None, zone_table=None))
+    with pytest.raises(ValueError, match="zones"):
+        Recipe.V5.require(replace(region, zones=None))
+    with pytest.raises(ValueError, match="zone_scored"):
+        Recipe.V5.require(replace(region, zone_scored=None))
+
+
+def test_each_zone_takes_the_thresholds_of_the_model_it_was_folded_into(tmp_path):
+    import json
+
+    from pipeline.s1_initial_state.county_improvement import zone_gates
+
+    def model(path, sim, dec):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"similarity_threshold": sim, "decision_threshold": dec}))
+
+    model(tmp_path / "hole_model.json", 0.7, 0.5)
+    model(tmp_path / "models/75d/hole_model.json", 0.9, 0.4)
+    model(tmp_path / "models/l3_75/hole_model.json", 0.8, 0.6)
+    pd.DataFrame({"zone_id": [1, 2, 3], "model": ["75d", "l3_75", "region"]}).to_csv(
+        tmp_path / "zones.csv", index=False)
+    gates = zone_gates(tmp_path / "zones.csv", tmp_path / "hole_model.json")
+    assert {z: (g.similarity_threshold, g.decision_threshold) for z, g in gates.items()} == {
+        1: (0.9, 0.4), 2: (0.8, 0.6), 3: (0.7, 0.5)}

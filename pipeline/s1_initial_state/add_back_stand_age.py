@@ -56,7 +56,7 @@ from pipeline.s1_initial_state.county_improvement import (
     _write,
     read_on_grid,
 )
-from pipeline.s1_initial_state.finalize_add_back import ACRES_PER_PIXEL
+from pipeline.s1_initial_state.bookends import ACRES_PER_PIXEL
 from pipeline.s1_initial_state.landfire_disturbance import landfire_cut_year
 
 VINTAGE = 2022                # TreeMap 2022: stand age is as of this year
