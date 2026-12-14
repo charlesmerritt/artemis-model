@@ -31,7 +31,7 @@ Usage:
     from pipeline import data_access
 
     data_access.exists("/mnt/d/RDS-2025-0045/Data/US_forest_ownership.tif")
-    local = data_access.ensure_local("data/interim/clearcut_ag/feature_table.csv")
+    local = data_access.ensure_local("data/regions/fl/hydrography.gpkg")
     shp_dir = data_access.ensure_local_dir("/mnt/d/tl_2022_us_state")
 """
 

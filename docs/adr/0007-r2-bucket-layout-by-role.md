@@ -40,8 +40,9 @@ an old path is found by adding the prefix, and the renames table stays mechanica
   photos. bark-id-experiment's paths follow in that repo. `sets-result.zip` was deleted.
 - **Old paths are deleted once copied.** Kept at first until 2027-01-03 (`r2.retired`), all
   39 were MD5-checked against their group copies and purged on 2026-12-09.
-- **Repo data no stage reads moves to `legacy/`** (2026-12-09). `r2.repo_data_renames` maps
-  those `<repo>/data/` paths there, longest key first, as `r2.renames` does for the drive.
+- **Pilot and notebook repo data moves to `legacy/`** (2026-12-09). `r2.repo_data_renames` maps
+  those `<repo>/data/` paths there, longest key first, as `r2.renames` does for the drive. The
+  legacy `paint_fvs_to_raster.py` and two dated weekly artifacts still read the FVS output this way.
 - **LANDFIRE is complete.** The 25 missing Disturbance years were restored from local.
 
 ## Considered options

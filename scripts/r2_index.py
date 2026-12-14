@@ -12,9 +12,8 @@ folder that disappears takes its description with it.
 
 Sections follow the bucket's groups (ADR 0007): one row per item inside a group
 (per theme/item under sources/), with the config key that declares a path inside it.
-Anything outside the groups is listed as such, old paths an `r2.retired` block keeps
-until its delete date (none since 2026-12-09) get their own table, and `r2.renames` is
-printed as the drive-to-bucket map.
+Anything outside the groups is listed as such, and `r2.renames` is printed as the
+drive-to-bucket map.
 
 Usage (rclone reads the R2 keys from the environment, so export .env first):
     set -a; . ./.env; set +a
@@ -253,17 +252,13 @@ def gb(size: int) -> str:
 def render(folders: list[Folder], cfg: dict) -> tuple[str, list[str]]:
     keys = config_keys(cfg)
     descriptions = existing_descriptions()
-    retired = cfg["r2"].get("retired", {})
-    moves = retired.get("moves", {})
     todos: list[str] = []
 
     def top(f: Folder) -> str:
         return f.name.split("/")[0]
 
-    live = [f for f in folders if top(f) not in moves]
-    total_objects = sum(f.count for f in live)
-    total_bytes = sum(f.total for f in live)
-    retired_bytes = sum(f.total for f in folders if top(f) in moves)
+    total_objects = sum(f.count for f in folders)
+    total_bytes = sum(f.total for f in folders)
 
     def describe(name: str) -> str:
         # The leaf fallback carries prose across a move into a group (ADR 0007).
@@ -284,9 +279,7 @@ def render(folders: list[Folder], cfg: dict) -> tuple[str, list[str]]:
         f"# R2 bucket index — `{bucket_root(cfg)}`",
         "",
         f"**{total_objects:,} objects, {total_bytes / 1e9:,.0f} GB**, grouped by role "
-        "([ADR 0007](../docs/adr/0007-r2-bucket-layout-by-role.md))"
-        + (f", plus {retired_bytes / 1e9:,.0f} GB of retired copies" if retired_bytes else "")
-        + ". A declared",
+        "([ADR 0007](../docs/adr/0007-r2-bucket-layout-by-role.md)). A declared",
         f"`{cfg['drive']}/<folder>` path is found through `r2.renames` in",
         "[`config/data_paths.yaml`](../config/data_paths.yaml) (table at the end), whose header has",
         "the access commands; `pipeline/data_access.py` resolves it against the drive, then here.",
@@ -301,7 +294,7 @@ def render(folders: list[Folder], cfg: dict) -> tuple[str, list[str]]:
         if members:
             lines += [f"## {title} — `{group}/`", "", blurb, "", *table(members), ""]
 
-    unfiled = [f for f in folders if top(f) not in GROUPS and top(f) not in moves]
+    unfiled = [f for f in folders if top(f) not in GROUPS]
     if unfiled:
         lines += [
             "## Not in a group",
@@ -312,22 +305,7 @@ def render(folders: list[Folder], cfg: dict) -> tuple[str, list[str]]:
             "",
         ]
 
-    old = [f for f in folders if top(f) in moves]
-    if old:
-        lines += [
-            f"## Retired paths — delete after {retired['delete_after']}",
-            "",
-            "Pre-ADR-0007 paths, copied to their group and kept until the date above",
-            "(`r2.retired` in `config/data_paths.yaml`). Read the new path.",
-            "",
-            "| Old path | Size | Objects | Now at |",
-            "|---|--:|--:|---|",
-            *[f"| {f.name} | {gb(f.total)} | {f.count:,} | `{moves[f.name]}` |"
-              for f in sorted(old, key=lambda f: f.name)],
-            "",
-        ]
-
-    empties = [(f.name, p) for f in folders if top(f) not in moves for p in f.empty_files]
+    empties = [(f.name, p) for f in folders for p in f.empty_files]
     if empties:
         lines += [
             "## Zero-byte objects",

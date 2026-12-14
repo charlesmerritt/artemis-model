@@ -58,9 +58,10 @@ r2:
 
   # <repo>/data path -> bucket path, for repo data moved out of Artemis_data/. The
   # longest matching key wins, as in `renames`. Moved to legacy/ on 2026-12-09: July FL5
-  # pilot and notebook outputs that no pipeline stage reads. The interim FVS output was a
-  # copy of the FVS project already in legacy/; its two files that differed were kept
-  # beside that copy under `.interim` names.
+  # pilot and notebook outputs. The interim FVS output was a copy of the FVS project already
+  # in legacy/; its two files that differed were kept beside that copy under `.interim`
+  # names. It is still read, through this map: by the legacy `s4_fvs/paint_fvs_to_raster.py`
+  # and the dated weekly-artifact/2026-08-10 and 2026-08-17 scripts. Keep the entry.
   repo_data_renames:
     interim/clearcut_ag: "legacy/clearcut_ag"
     interim/management_units_pilot: "legacy/management_units_pilot"
