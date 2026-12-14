@@ -10,7 +10,8 @@ TreeMap holes before and after. Code that does not serve that single pipeline is
   `<out-root>/<recipe>/`. `min_acres` is part of `RecipeSettings` (`--min-acres` is gone).
   Stage `compare` (in `all`) writes `<out-root>/compare/<stitch>/holes_before.tif`,
   `holes_after_<recipe>.tif`, `holes_by_county_zone_stratum.csv`, `holes_summary.json`.
-- `v5` is defined (v4 rule, gate, window; `min_acres` 0; `HoleModel.ZONES`) and refuses to run
+- `v5` is defined (v4 rule and window; gate `..._ALL_DEVELOPED_..._V5`, which is v4's plus every
+  EVT_PHYS Developed class; `min_acres` 0; `HoleModel.ZONES`) and refuses to run
   until the region has `zones.tif`, `zones.csv` and `hole_prob_similarity_zones.tif` (its own
   merged scores, so v4's `hole_prob_similarity.tif` never changes). `GatedScores.per_zone`
   gives per-pixel thresholds; `zone_gates` reads each zone's `models/<model>/hole_model.json`.
@@ -41,18 +42,24 @@ TreeMap holes before and after. Code that does not serve that single pipeline is
 
 ## Next
 
-1. **Zone model chain** (done in code): `region_inputs model --hole-model zones` runs each
-   model in `models/<m>/` (fit strata; `score_strata.tif` for an L3 parent: only its folded
-   zones), skips any step whose output exists, then merges `hole_prob_similarity_zones.tif`.
-   The sampler takes `--landfire`. Started on FL 2026-10-31 19:05 (log `regions/fl/models.log`):
-   65f done in 21 min (13 tiles, ~85 s each; similarity threshold 0.906 vs the region's 0.907).
-   Sequential, so expect several hours; rerun the same command to resume after a failure. If it
-   is too slow, run models concurrently (one thread per model's `run_chain`, then the merge).
+1. **Zone model chain** (done): `region_inputs model --hole-model zones` runs each model in
+   `models/<m>/` (fit strata; `score_strata.tif` for an L3 parent: only its folded zones), skips
+   any step whose output exists, then merges `hole_prob_similarity_zones.tif`. FL ran
+   2026-10-31 19:05 to 11-01 00:28 (5h23m sequential; log `regions/fl/models.log`). Checked:
+   on every zone the merged raster equals its model's raster, and no S3/S4 pixel is unscored.
+   Before the minimum area, the zone gates pass 683,933 ac of S3/S4, against 227,094 ac for the
+   region gate. 90% of the region gate's pixels also pass. Almost all of the gain is on the
+   peninsula, where the thresholds are lower (0.86-0.89 vs the region's 0.907):
+   75b 304 -> 100,239 ac, 75c 4,278 -> 84,500, 75d 14,276 -> 147,610, and 76a-d 0 -> 27,883.
+   l3_76 is fit on the thinnest supply (2,284 clearcut px). Look at 76a (Everglades) and 75b
+   adds before trusting v5 there. (The check was a one-off script, not committed.)
 2. **Statewide Obata** as in session 1's design: WRS-2 path/rows over FL, geepipe on
    `perseus-gee`, `lastDist` on the TreeMap lattice, mosaic (latest year wins) as the region's
    `obata.tif`; `--obata-tif` could then default to it.
 3. `county_improvement --state FL --recipe v4 v5 --out-root runs/fl`: v4 resumes, v5 runs,
-   compare writes both. Then rerun `experiments/2026-10-19_fl-statewide-leto` on the output.
+   compare writes both. Run 2026-11-02 on the p17/r39 Obata scene: with v4's gate, v5 added
+   954,151 ac, 168,091 of it developed/urban tree, shrub and herb classes (88% in patches
+   under 5 ac), so v5 now gates EVT_PHYS Developed and `runs/fl/v5` was rerun with it. Then rerun `experiments/2026-10-19_fl-statewide-leto` on the output.
 
 ## Stale code: not yet part of one pipeline
 
