@@ -19,6 +19,7 @@ from tests import test_outputs_stage as fixture
 
 outputs_run_dir = fixture.run_dir
 INITIAL = "j_initial_state"
+HARVEST_GROWTH = "k_harvest_vs_growth"
 BAKER, MIAMI_DADE, BROWARD, ALACHUA = "12003", "12086", "12011", "12001"
 HORIZON_YEARS = fixture.N_CYCLES * 5
 COUNTIES = {BAKER: "Baker", MIAMI_DADE: "Dade", ALACHUA: "Alachua"}
@@ -165,3 +166,81 @@ def test_a_county_without_an_evalid_row_has_no_fia_estimate_never_0(run_dir):
     # Broward needs no row for the run to cover the state.
     assert _state(j).loc["12", "fia_forest_area_acres"] == pytest.approx(100.0)
 
+
+def test_figure_k_gives_each_countys_harvest_fia_growth_and_removals_and_their_ratio(run_dir):
+    _canonical(run_dir)
+
+    k = _county(_csv(run_dir, HARVEST_GROWTH))
+    # Baker: 3 ac of h-thin take 150 + 1200 ft³ over 50 years, none in the first cycle.
+    assert k.loc[BAKER, "harvest_mcuft_per_yr"] == pytest.approx(27 / 1e6)
+    assert k.loc[BAKER, "first_cycle_harvest_mcuft_per_yr"] == 0.0
+    # Miami-Dade: 3 ac of h-cut take 900 ft³ in the first five-year cycle.
+    assert k.loc[MIAMI_DADE, "harvest_mcuft_per_yr"] == pytest.approx(18 / 1e6)
+    assert k.loc[MIAMI_DADE, "first_cycle_harvest_mcuft_per_yr"] == pytest.approx(180 / 1e6)
+    assert k.loc[BAKER, "fia_net_growth_mcuft_per_yr"] == pytest.approx(54 / 1e6)
+    assert k.loc[BAKER, "fia_net_growth_se_pct"] == pytest.approx(30.0)
+    assert k.loc[BAKER, "fia_removals_mcuft_per_yr"] == pytest.approx(40 / 1e6)
+    assert k.loc[BAKER, "fia_harvest_removals_mcuft_per_yr"] == pytest.approx(36 / 1e6)
+    assert k.loc[BAKER, "harvest_to_growth_ratio"] == pytest.approx(0.5)          # 27 / 54
+    assert k.loc[BAKER, "ratio_status"] == "ratio"
+    assert k.loc[BAKER, "county"] == "Baker" and k.loc[BAKER, "geometry_wkt"].startswith("POLY")
+
+
+def test_figure_k_leaves_the_ratio_empty_where_fia_net_growth_is_not_positive(run_dir):
+    _write_evalid({**FIA, BAKER: {**FIA[BAKER], "net_growth_cuft_per_year": (0.0, 0.0)}})
+
+    _canonical(run_dir)
+
+    k = _county(_csv(run_dir, HARVEST_GROWTH))
+    assert k.loc[MIAMI_DADE, "fia_net_growth_mcuft_per_yr"] == pytest.approx(-6 / 1e6)
+    for county in (BAKER, MIAMI_DADE):                  # growth 0 and growth −6 ft³/yr
+        assert k.loc[county, "ratio_status"] == "net_growth_not_positive"
+        assert pd.isna(k.loc[county, "harvest_to_growth_ratio"])
+
+
+def test_figure_k_flags_a_county_without_an_evalid_row_as_no_fia_estimate(run_dir):
+    _broward(run_dir)
+
+    _canonical(run_dir)
+
+    broward = _county(_csv(run_dir, HARVEST_GROWTH)).loc[BROWARD]
+    assert broward["ratio_status"] == "no_fia_estimate"
+    assert pd.isna(broward["harvest_to_growth_ratio"])
+    assert pd.isna(broward["fia_net_growth_mcuft_per_yr"])
+    assert pd.isna(broward["fia_removals_mcuft_per_yr"])
+    assert broward["county"] == "Broward"                # still outlined on the map
+
+
+def test_figure_k_compares_the_whole_states_harvest_with_its_state_row(run_dir):
+    _canonical(run_dir)
+
+    state = _state(_csv(run_dir, HARVEST_GROWTH)).loc["12"]
+    assert state["harvest_mcuft_per_yr"] == pytest.approx(45 / 1e6)                 # 27 + 18
+    assert state["first_cycle_harvest_mcuft_per_yr"] == pytest.approx(180 / 1e6)
+    assert state["fia_net_growth_mcuft_per_yr"] == pytest.approx(900 / 1e6)          # not 48
+    assert state["fia_net_growth_se_mcuft_per_yr"] == pytest.approx(36 / 1e6)
+    assert state["fia_removals_mcuft_per_yr"] == pytest.approx(700 / 1e6)
+    assert state["fia_harvest_removals_mcuft_per_yr"] == pytest.approx(600 / 1e6)
+    assert state["harvest_to_growth_ratio"] == pytest.approx(0.05)
+    assert state["ratio_status"] == "ratio" and state["state_scope"] == "whole_state"
+
+
+def test_figure_k_has_no_state_row_for_a_part_state_run(run_dir):
+    _write_evalid({**FIA, ALACHUA: FIA[BAKER]})
+
+    _canonical(run_dir)
+
+    k = _csv(run_dir, HARVEST_GROWTH)
+    assert _state(k).empty and set(k["state_scope"]) == {"part_state"}
+    assert set(k["county_fips"]) == {BAKER, MIAMI_DADE}
+
+
+def test_an_evalid_row_keyed_12025_joins_miami_dade_keyed_12086_in_the_plan(run_dir):
+    _write_evalid({BAKER: FIA[BAKER], "12025": FIA[BAKER]})
+
+    _canonical(run_dir)
+
+    k = _county(_csv(run_dir, HARVEST_GROWTH))
+    assert k.loc[MIAMI_DADE, "harvest_to_growth_ratio"] == pytest.approx(18 / 54)
+    assert k.loc[MIAMI_DADE, "county"] == "Dade"
+    assert set(_csv(run_dir, INITIAL)["state_scope"]) == {"whole_state"}

@@ -31,9 +31,10 @@ def _evalid(state: str, counties: dict[str, float], growing_stock: float,
     rows.append({"geography": "state", "state_fips": state, "county_fips": None,
                  "county_name": None, "attribute": "growing_stock_cuft", "snum": 15,
                  "estimate": growing_stock, "se_pct": se_pct, "plots": 900})
-    rows.append({"geography": "state", "state_fips": state, "county_fips": None,
-                 "county_name": None, "attribute": "forest_area_acres", "snum": 2,
-                 "estimate": 123.0, "se_pct": 1.0, "plots": 900})
+    rows += [{"geography": "state", "state_fips": state, "county_fips": None,     # the rest
+              "county_name": None, "attribute": a.value, "snum": a.snum, "estimate": 123.0,
+              "se_pct": 1.0, "plots": 900}
+             for a in fia_evalid.Attribute if a is not fia_evalid.Attribute.GROWING_STOCK]
     table = pd.DataFrame(rows).assign(eval_grp=eval_grp, query="{}", fetched_on="2026-12-15",
                                       source="fixture")
     return table[list(fia_evalid.COLUMNS)]
