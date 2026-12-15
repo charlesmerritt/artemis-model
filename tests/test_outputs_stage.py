@@ -12,6 +12,7 @@ from shapely.geometry import box
 
 from pipeline import outputs_stage as os_
 from pipeline import run
+from pipeline.canonical_figures import counties
 from pipeline.s4_fvs import trajectory_library as tl
 from pipeline.s4_fvs.regime_templates import ThinDBH
 from pipeline.spatial_ref import project_crs, resolution_m, snap_origin
@@ -111,6 +112,18 @@ def _deviation() -> pd.DataFrame:
     return dev
 
 
+COUNTY_LAYER = {"12003": ("Baker", (-82.45, 30.13, -82.05, 30.55)),     # ADMIN_FIPS -> name, box
+                "12025": ("Dade", (-80.85, 25.25, -80.15, 25.95)),      # Miami-Dade's old code
+                "13001": ("Appling", (-82.55, 31.55, -82.15, 31.95))}   # a multi-state run's
+
+
+def _county_layer(path) -> None:
+    """A county boundary layer shaped like the configured one: NAD83 lon/lat, ADMIN_FIPS."""
+    gpd.GeoDataFrame([{"ADMIN_FIPS": f, "NAME": name, "geometry": box(*bounds)}
+                      for f, (name, bounds) in COUNTY_LAYER.items()],
+                     crs="EPSG:4269").to_file(path, driver="GPKG")
+
+
 def _write_grid(path, x0=X0 - 300, y0=Y0 + 300) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(path, "w", driver="GTiff", height=40, width=60, count=1, dtype="int32",
@@ -119,8 +132,9 @@ def _write_grid(path, x0=X0 - 300, y0=Y0 + 300) -> None:
 
 
 @pytest.fixture
-def run_dir(tmp_path):
-    """A run folder after ``schedule``: stands, library, cycles, keyfiles, plan and units."""
+def run_dir(tmp_path, monkeypatch):
+    """A run folder after ``schedule``: stands, library, cycles, keyfiles, plan and units; the
+    configured county layer is a fixture (`COUNTY_LAYER`)."""
     d = tmp_path / "run"
     d.mkdir()
     stands = pd.DataFrame([{"unit_id": u, "PLT_CN": p, "county": "Baker", "owner_class": o,
@@ -137,6 +151,8 @@ def run_dir(tmp_path):
     _units_layer().to_file(d / os_.UNITS_GPKG, layer=os_.UNITS_LAYER, driver="GPKG")
     _write_grid(d / "leto" / "12003" / "parent_stands.tif")
     _deviation().to_csv(d / run.DEVIATION, index=False)
+    _county_layer(tmp_path / "counties.gpkg")
+    monkeypatch.setattr(counties, "county_layer", lambda: tmp_path / "counties.gpkg")
     return d
 
 

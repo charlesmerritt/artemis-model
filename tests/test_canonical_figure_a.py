@@ -24,9 +24,9 @@ ZERO_IN_2047 = "h-cut"                    # cut to nothing: zero volume, not mas
 
 
 @pytest.fixture
-def run_dir(tmp_path):
+def run_dir(tmp_path, monkeypatch):
     """``test_outputs_stage``'s run folder, each FVS run with its own ``MCuFt`` (+10 a cycle)."""
-    d = fixture.run_dir.__wrapped__(tmp_path)
+    d = fixture.run_dir.__wrapped__(tmp_path, monkeypatch)
     cycles = pd.read_csv(d / run.CYCLES, dtype={"PLT_CN": str})
     cycles["MCuFt"] = cycles["run_hash"].map(BASE_VOLUME) + 10 * cycles["cycle"]
     cycles.loc[(cycles["run_hash"] == ZERO_IN_2047) & (cycles["calendar_year"] == 2047),
