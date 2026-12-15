@@ -11,6 +11,7 @@ The ARTEMIS runner: a run directory's stands, through the trajectory library, to
     uv run python -m pipeline.run outputs  <run_dir> [--rasters all|activity|vegetation|none]
                                                      [--qa full|tables|none] [--grid <raster>]
                                                      [--figures canonical|none]
+                                                     [--figure-years Y ...]
     uv run python -m pipeline.run fia-evalid --state FIPS [--eval-grp GRP] [--out <csv>]
 
 A run directory holds one landscape. Upstream stages write its inputs:
@@ -285,6 +286,9 @@ def main(argv: list[str] | None = None) -> None:
                      help="outputs/figures/: the canonical presentation figures, each a PNG and "
                           "its CSV, with index.html; canonical needs --rasters all or "
                           "vegetation (default: none)")
+    out.add_argument("--figure-years", type=int, nargs="+", default=None, metavar="YEAR",
+                     help="the calendar years figure A maps, each a cycle's (default: the "
+                          "first, middle and last cycle years)")
 
     fia = stages.add_parser("fia-evalid", help="a state's FIA EVALID estimates, by county and "
                                                "for the state, into config/")
@@ -305,11 +309,12 @@ def main(argv: list[str] | None = None) -> None:
         from pipeline import outputs_stage as stage
         try:
             stage.check_figure_rasters(stage.RasterSet(args.rasters), stage.FigureSet(args.figures))
-        except stage.FiguresNeedVegetation as e:
+            stage.stage_years(args.figure_years)
+        except (stage.FiguresNeedVegetation, stage.UnknownStageYear) as e:
             parser.error(str(e))
         stage.run_outputs(args.run_dir, rasters=stage.RasterSet(args.rasters),
                           qa=stage.QaLevel(args.qa), grid=args.grid,
-                          figures=stage.FigureSet(args.figures))
+                          figures=stage.FigureSet(args.figures), figure_years=args.figure_years)
     elif args.stage == "fia-evalid":
         from pipeline import fia_evalid
         log.info("fia-evalid: wrote %s",

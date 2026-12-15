@@ -3,6 +3,7 @@
     uv run python main.py outputs <run_dir> [--rasters all|activity|vegetation|none]
                                             [--qa full|tables|none] [--grid <raster>]
                                             [--figures canonical|none]
+                                            [--figure-years Y ...]
 
 It joins the three things ``schedule`` leaves apart (AGENTS.md step 4, #134): ``plan.csv.gz``
 (one selected trajectory per unit), ``fvs_cycles.csv.gz`` (each FVS run's per-cycle state,
@@ -26,8 +27,10 @@ Writes, under ``<run_dir>/outputs/``:
 - ``figures/`` (``--figures canonical``, :class:`FigureSet`): the presentation figures, each a
   PNG beside the CSV it is drawn from, and ``index.html`` (`pipeline.canonical_figures`).
   They draw the vegetation COGs, so ``canonical`` with ``--rasters none`` or ``activity``
-  stops before any work (:class:`FiguresNeedVegetation`).
-- ``outputs.json``: the cycles, the grid and the options it ran with.
+  stops before any work (:class:`FiguresNeedVegetation`). The maps show the stage years
+  (``--figure-years``, :func:`stage_years`: the first, middle and last cycle years unless
+  given); a year that is not a cycle's stops before any work too (:class:`UnknownStageYear`).
+- ``outputs.json``: the cycles, the grid and the options it ran with, the stage years included.
 
 **The grid.** Units are burnt in by cell centre on the run's grid: the resolution and
 alignment of ``--grid``, else of the ``leto`` stage's ``leto/<FIPS>/parent_stands.tif``
@@ -188,6 +191,10 @@ class FiguresNeedVegetation(ValueError):
     """``--figures canonical`` with a raster set that writes no vegetation COGs."""
 
 
+class UnknownStageYear(ValueError):
+    """A ``--figure-years`` year that is not a cycle's calendar year."""
+
+
 class MissingTrajectory(ValueError):
     """A planned unit's selected prescription has no run in the library, or its run no cycles."""
 
@@ -270,7 +277,13 @@ def cycle_calendar_years() -> list[int]:
 def stage_years(requested: list[int] | None = None) -> list[int]:
     """The figures' stage years: ``requested``, else the first, middle and last cycle years."""
     years = cycle_calendar_years()
-    return [years[0], years[len(years) // 2], years[-1]]
+    if requested is None:
+        return [years[0], years[len(years) // 2], years[-1]]
+    unknown = [y for y in requested if y not in years]
+    if unknown:
+        raise UnknownStageYear(f"--figure-years {', '.join(map(str, unknown))}: not a cycle's "
+                               f"calendar year; the cycle years are {', '.join(map(str, years))}")
+    return list(requested)
 
 
 def read_plan(run_dir: Path) -> pd.DataFrame:
@@ -652,6 +665,7 @@ def _run_outputs(run_dir: Path, rasters: RasterSet, qa: QaLevel, grid: Path | No
               "calendar_years": sorted(int(y) for y in table["calendar_year"].unique()),
               "units": int(len(plan)), "rasters": rasters.value, "qa": qa.value,
               "figures": figures.value,
+              "figure_years": years if figures is FigureSet.CANONICAL else None,
               "grid": None if map_grid is None else {
                   "crs": map_grid.crs, "transform": list(map_grid.transform)[:6],
                   "width": map_grid.width, "height": map_grid.height}}

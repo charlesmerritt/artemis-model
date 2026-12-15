@@ -6,6 +6,8 @@ gives each FVS run its own volume, so the statistics tell cells apart, and a cle
 one unit at zero volume in 2047: still mapped, unlike the masked land.
 """
 
+import json
+
 import pandas as pd
 import pytest
 
@@ -71,3 +73,45 @@ def test_figure_a_panels_share_one_colour_scale_over_the_pooled_years(run_dir):
     a = _figure_a(run_dir)
     assert a["scale_min_cuft_per_ac"].tolist() == [0.0] * 3
     assert a["scale_max_cuft_per_ac"].tolist() == pytest.approx([3100.0] * 3)
+
+
+def test_figure_years_choose_the_stage_years(run_dir):
+    _canonical(run_dir, figure_years=[2032, 2072])
+
+    a = _figure_a(run_dir)
+    assert list(a.index) == [2032, 2072]
+    # 1020 x 8, 2020 x 4, 3020 x 4
+    assert a.loc[2032, "mean_cuft_per_ac"] == pytest.approx(28320 / 16)
+
+
+def test_a_stage_year_that_is_not_a_cycle_year_is_refused_before_any_work(run_dir):
+    os_.run_outputs(run_dir, rasters=os_.RasterSet.NONE, qa=os_.QaLevel.NONE)
+    good = (run_dir / os_.TABLE).read_bytes()
+
+    with pytest.raises(os_.UnknownStageYear, match=r"2030.*2022, 2027, 2032.*2072"):
+        _canonical(run_dir, figure_years=[2022, 2030])
+
+    assert (run_dir / os_.TABLE).read_bytes() == good          # untouched, not set aside
+    assert not (run_dir / os_.PREVIOUS_OUT_DIR).exists()
+
+
+def test_the_record_names_the_stage_years(run_dir):
+    _canonical(run_dir)
+
+    assert json.loads((run_dir / os_.RECORD).read_text())["figure_years"] == [2022, 2047, 2072]
+
+
+def test_main_outputs_takes_figure_years(run_dir):
+    run.main(["outputs", str(run_dir), "--rasters", "vegetation", "--qa", "none",
+              "--figures", "canonical", "--figure-years", "2027", "2052"])
+
+    assert list(_figure_a(run_dir).index) == [2027, 2052]
+    assert json.loads((run_dir / os_.RECORD).read_text())["figure_years"] == [2027, 2052]
+
+
+def test_main_outputs_refuses_an_unknown_figure_year_at_argument_time(run_dir, capsys):
+    with pytest.raises(SystemExit):
+        run.main(["outputs", str(run_dir), "--figures", "canonical", "--figure-years", "2030"])
+
+    assert "2030" in (err := capsys.readouterr().err) and "2022, 2027" in err
+    assert not (run_dir / os_.OUT_DIR).exists()
