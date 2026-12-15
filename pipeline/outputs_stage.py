@@ -3,6 +3,7 @@
     uv run python main.py outputs <run_dir> [--rasters all|activity|vegetation|none]
                                             [--qa full|tables|none] [--grid <raster>]
                                             [--figures canonical|none]
+                                            [--figure-years Y ...]
 
 It joins the three things ``schedule`` leaves apart (AGENTS.md step 4, #134): ``plan.csv.gz``
 (one selected trajectory per unit), ``fvs_cycles.csv.gz`` (each FVS run's per-cycle state,
@@ -26,8 +27,10 @@ Writes, under ``<run_dir>/outputs/``:
 - ``figures/`` (``--figures canonical``, :class:`FigureSet`): the presentation figures, each a
   PNG beside the CSV it is drawn from, and ``index.html`` (`pipeline.canonical_figures`).
   They draw the vegetation COGs, so ``canonical`` with ``--rasters none`` or ``activity``
-  stops before any work (:class:`FiguresNeedVegetation`).
-- ``outputs.json``: the cycles, the grid and the options it ran with.
+  stops before any work (:class:`FiguresNeedVegetation`). The maps show the stage years
+  (``--figure-years``, :func:`stage_years`: the first, middle and last cycle years unless
+  given); a year that is not a cycle's stops before any work too (:class:`UnknownStageYear`).
+- ``outputs.json``: the cycles, the grid and the options it ran with, the stage years included.
 
 **The grid.** Units are burnt in by cell centre on the run's grid: the resolution and
 alignment of ``--grid``, else of the ``leto`` stage's ``leto/<FIPS>/parent_stands.tif``
@@ -188,6 +191,10 @@ class FiguresNeedVegetation(ValueError):
     """``--figures canonical`` with a raster set that writes no vegetation COGs."""
 
 
+class UnknownStageYear(ValueError):
+    """A ``--figure-years`` year that is not a cycle's calendar year."""
+
+
 class MissingTrajectory(ValueError):
     """A planned unit's selected prescription has no run in the library, or its run no cycles."""
 
@@ -260,6 +267,23 @@ def cycle_years() -> int:
     """The projection's cycle length in years: a cycle's volume / this is a year's."""
     from pipeline.s3_management import annealer
     return int(yaml.safe_load(annealer.PROJECTION.read_text())["projection"]["cycle_years"])
+
+
+def cycle_calendar_years() -> list[int]:
+    """The trajectory table's calendar years, cycle 0 to ``n_cycles``: FVS's own cycle years."""
+    return [tl.INV_YEAR + tl.CYCLE_YEARS * c for c in range(n_cycles() + 1)]
+
+
+def stage_years(requested: list[int] | None = None) -> list[int]:
+    """The figures' stage years: ``requested``, else the first, middle and last cycle years."""
+    years = cycle_calendar_years()
+    if requested is None:
+        return [years[0], years[len(years) // 2], years[-1]]
+    unknown = [y for y in requested if y not in years]
+    if unknown:
+        raise UnknownStageYear(f"--figure-years {', '.join(map(str, unknown))}: not a cycle's "
+                               f"calendar year; the cycle years are {', '.join(map(str, years))}")
+    return list(requested)
 
 
 def read_plan(run_dir: Path) -> pd.DataFrame:
@@ -563,10 +587,12 @@ def check_figure_rasters(rasters: RasterSet, figures: FigureSet) -> None:
 
 
 def run_outputs(run_dir: Path, *, rasters: RasterSet = RasterSet.ALL, qa: QaLevel = QaLevel.FULL,
-                grid: Path | None = None, figures: FigureSet = FigureSet.NONE) -> OutputsRun:
+                grid: Path | None = None, figures: FigureSet = FigureSet.NONE,
+                figure_years: list[int] | None = None) -> OutputsRun:
     """The stage: table, rasters and QA for a scheduled ``run_dir``; see the module docstring."""
     run_dir = Path(run_dir)
     check_figure_rasters(rasters, figures)
+    years = stage_years(figure_years)
     # A rerun sets the last outputs aside rather than deleting them: a failure then leaves
     # nothing stale in place beside a new plan, and the last good outputs are not lost.
     aside = [(run_dir / cur, run_dir / prev) for cur, prev in
@@ -576,7 +602,7 @@ def run_outputs(run_dir: Path, *, rasters: RasterSet = RasterSet.ALL, qa: QaLeve
             shutil.rmtree(previous, ignore_errors=True)
             current.rename(previous)
     try:
-        record = _run_outputs(run_dir, rasters, qa, grid, figures)
+        record = _run_outputs(run_dir, rasters, qa, grid, figures, years)
     except Exception:
         shutil.rmtree(run_dir / OUT_DIR, ignore_errors=True)    # a partial set is never left
         kept = [str(prev) for _, prev in aside if prev.exists()]
@@ -589,7 +615,7 @@ def run_outputs(run_dir: Path, *, rasters: RasterSet = RasterSet.ALL, qa: QaLeve
 
 
 def _run_outputs(run_dir: Path, rasters: RasterSet, qa: QaLevel, grid: Path | None,
-                 figures: FigureSet) -> OutputsRun:
+                 figures: FigureSet, years: list[int]) -> OutputsRun:
     horizon = n_cycles()
     table = trajectory_table(run_dir, horizon)
     plan = read_plan(run_dir)
@@ -631,13 +657,15 @@ def _run_outputs(run_dir: Path, rasters: RasterSet, qa: QaLevel, grid: Path | No
     if figures is FigureSet.CANONICAL:
         from pipeline import canonical_figures
         canonical_figures.write(canonical_figures.FigureInputs(
-            run_dir, table, plan, map_grid, cycle_years()), run_dir / FIGURES_DIR)
+            run_dir, table, plan, map_grid, cycle_years(), stage_years=tuple(years)),
+            run_dir / FIGURES_DIR)
 
     cycles = list(range(horizon + 1))
     record = {"cycles": cycles,
               "calendar_years": sorted(int(y) for y in table["calendar_year"].unique()),
               "units": int(len(plan)), "rasters": rasters.value, "qa": qa.value,
               "figures": figures.value,
+              "figure_years": years if figures is FigureSet.CANONICAL else None,
               "grid": None if map_grid is None else {
                   "crs": map_grid.crs, "transform": list(map_grid.transform)[:6],
                   "width": map_grid.width, "height": map_grid.height}}
