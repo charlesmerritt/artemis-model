@@ -2,6 +2,7 @@
 
     uv run python main.py outputs <run_dir> [--rasters all|activity|vegetation|none]
                                             [--qa full|tables|none] [--grid <raster>]
+                                            [--figures canonical|none]
 
 It joins the three things ``schedule`` leaves apart (AGENTS.md step 4, #134): ``plan.csv.gz``
 (one selected trajectory per unit), ``fvs_cycles.csv.gz`` (each FVS run's per-cycle state,
@@ -22,6 +23,10 @@ Writes, under ``<run_dir>/outputs/``:
   per :data:`VEGETATION_MEASURES` (float32, nodata -9999). Both are Cloud Optimized GeoTIFFs.
 - ``rasters/unit_index.tif`` and ``unit_index.csv``: each cell's unit (1..N, 0 off every
   planned unit), the key from a cell to its rows of the table.
+- ``figures/`` (``--figures canonical``, :class:`FigureSet`): the presentation figures, each a
+  PNG beside the CSV it is drawn from, and ``index.html`` (`pipeline.canonical_figures`).
+  They draw the vegetation COGs, so ``canonical`` with ``--rasters none`` or ``activity``
+  stops before any work (:class:`FiguresNeedVegetation`).
 - ``outputs.json``: the cycles, the grid and the options it ran with.
 
 **The grid.** Units are burnt in by cell centre on the run's grid: the resolution and
@@ -32,7 +37,8 @@ smaller than a cell can miss every cell centre; the coverage table counts those.
 hold (masked land) are nodata. Rasters are written in strips, so a statewide grid never sits
 in memory whole.
 
-**Fails closed**, leaving no ``outputs/`` or ``qa/outputs/`` behind, on a planned unit with no
+**Fails closed**, leaving no ``outputs/`` or ``qa/outputs/`` behind (a rerun's previous ones
+are kept in ``outputs.previous/``), on a planned unit with no
 run, cycle or keyfile (:class:`MissingTrajectory`, :class:`MissingKeyfile`), a plot and
 prescription with two runs (:class:`AmbiguousRun`), no polygon
 (:class:`UnitsMissingFromLayer`), a riparian unit with any activity or removal
@@ -62,6 +68,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rasterio
+import yaml
 from affine import Affine
 from rasterio import features
 from rasterio import shutil as rio_shutil
@@ -87,6 +94,7 @@ RASTER_DIR = OUT_DIR / "rasters"
 UNIT_INDEX_TIF = RASTER_DIR / "unit_index.tif"
 ACTIVITY_DIR = RASTER_DIR / "activity"
 VEGETATION_DIR = RASTER_DIR / "vegetation"
+FIGURES_DIR = OUT_DIR / "figures"
 QA_DIR = Path("qa") / "outputs"
 PREVIOUS_OUT_DIR = Path("outputs.previous")           # the last outputs, while a rerun runs
 PREVIOUS_QA_DIR = Path("qa") / "outputs.previous"
@@ -169,6 +177,17 @@ class QaLevel(StrEnum):
     NONE = "none"
 
 
+class FigureSet(StrEnum):
+    """Which presentation figures to write to ``outputs/figures/`` (`pipeline.canonical_figures`)."""
+
+    CANONICAL = "canonical"
+    NONE = "none"
+
+
+class FiguresNeedVegetation(ValueError):
+    """``--figures canonical`` with a raster set that writes no vegetation COGs."""
+
+
 class MissingTrajectory(ValueError):
     """A planned unit's selected prescription has no run in the library, or its run no cycles."""
 
@@ -235,6 +254,12 @@ def _activities(run_dir: Path, run_hashes) -> pd.DataFrame:
 def n_cycles() -> int:
     from pipeline.s3_management import annealer
     return int(annealer.load_config()["n_cycles"])
+
+
+def cycle_years() -> int:
+    """The projection's cycle length in years: a cycle's volume / this is a year's."""
+    from pipeline.s3_management import annealer
+    return int(yaml.safe_load(annealer.PROJECTION.read_text())["projection"]["cycle_years"])
 
 
 def read_plan(run_dir: Path) -> pd.DataFrame:
@@ -530,10 +555,18 @@ def _write_rasters(run_dir: Path, table: pd.DataFrame, planned: gpd.GeoDataFrame
     return counts
 
 
+def check_figure_rasters(rasters: RasterSet, figures: FigureSet) -> None:
+    """The figures draw the vegetation COGs: ``canonical`` needs a raster set that writes them."""
+    if figures is FigureSet.CANONICAL and not rasters.vegetation:
+        raise FiguresNeedVegetation(f"--figures {figures} draws the vegetation COGs: use "
+                                    f"--rasters all or vegetation, not {rasters}")
+
+
 def run_outputs(run_dir: Path, *, rasters: RasterSet = RasterSet.ALL, qa: QaLevel = QaLevel.FULL,
-                grid: Path | None = None) -> OutputsRun:
+                grid: Path | None = None, figures: FigureSet = FigureSet.NONE) -> OutputsRun:
     """The stage: table, rasters and QA for a scheduled ``run_dir``; see the module docstring."""
     run_dir = Path(run_dir)
+    check_figure_rasters(rasters, figures)
     # A rerun sets the last outputs aside rather than deleting them: a failure then leaves
     # nothing stale in place beside a new plan, and the last good outputs are not lost.
     aside = [(run_dir / cur, run_dir / prev) for cur, prev in
@@ -543,8 +576,9 @@ def run_outputs(run_dir: Path, *, rasters: RasterSet = RasterSet.ALL, qa: QaLeve
             shutil.rmtree(previous, ignore_errors=True)
             current.rename(previous)
     try:
-        record = _run_outputs(run_dir, rasters, qa, grid)
+        record = _run_outputs(run_dir, rasters, qa, grid, figures)
     except Exception:
+        shutil.rmtree(run_dir / OUT_DIR, ignore_errors=True)    # a partial set is never left
         kept = [str(prev) for _, prev in aside if prev.exists()]
         if kept:
             log.warning("outputs failed; the previous outputs are kept in %s", ", ".join(kept))
@@ -554,7 +588,8 @@ def run_outputs(run_dir: Path, *, rasters: RasterSet = RasterSet.ALL, qa: QaLeve
     return record
 
 
-def _run_outputs(run_dir: Path, rasters: RasterSet, qa: QaLevel, grid: Path | None) -> OutputsRun:
+def _run_outputs(run_dir: Path, rasters: RasterSet, qa: QaLevel, grid: Path | None,
+                 figures: FigureSet) -> OutputsRun:
     horizon = n_cycles()
     table = trajectory_table(run_dir, horizon)
     plan = read_plan(run_dir)
@@ -593,10 +628,16 @@ def _run_outputs(run_dir: Path, rasters: RasterSet, qa: QaLevel, grid: Path | No
             qa_report.write_index(qa_dir, "Outputs QA", QA_NOTES,
                                   f"{run_dir} — {len(plan)} units, cycles 0-{horizon}")
 
+    if figures is FigureSet.CANONICAL:
+        from pipeline import canonical_figures
+        canonical_figures.write(canonical_figures.FigureInputs(
+            run_dir, table, plan, map_grid, cycle_years()), run_dir / FIGURES_DIR)
+
     cycles = list(range(horizon + 1))
     record = {"cycles": cycles,
               "calendar_years": sorted(int(y) for y in table["calendar_year"].unique()),
               "units": int(len(plan)), "rasters": rasters.value, "qa": qa.value,
+              "figures": figures.value,
               "grid": None if map_grid is None else {
                   "crs": map_grid.crs, "transform": list(map_grid.transform)[:6],
                   "width": map_grid.width, "height": map_grid.height}}
