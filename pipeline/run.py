@@ -10,6 +10,7 @@ The ARTEMIS runner: a run directory's stands, through the trajectory library, to
     uv run python -m pipeline.run schedule-merge <run_dir> --targets <csv>
     uv run python -m pipeline.run outputs  <run_dir> [--rasters all|activity|vegetation|none]
                                                      [--qa full|tables|none] [--grid <raster>]
+    uv run python -m pipeline.run fia-evalid --state FIPS [--eval-grp GRP] [--out <csv>]
 
 A run directory holds one landscape. Upstream stages write its inputs:
 
@@ -32,7 +33,9 @@ and runs the FVS keyfiles not yet cached. ``schedule`` selects one trajectory pe
 even-flow targets by simulated annealing (`pipeline.s3_management.annealer`), best of
 ``--restarts``. ``outputs`` (`pipeline.outputs_stage`) joins the plan to its FVS cycles and the
 units layer: the per-unit, per-cycle trajectory table, an activity and a vegetation COG per
-timestep, and the ``qa/outputs/`` report, each part behind its own flag.
+timestep, and the ``qa/outputs/`` report, each part behind its own flag. ``fia-evalid``
+(`pipeline.fia_evalid`) fetches a state's FIA EVALID estimates into the committed table the
+``outputs`` stage compares the plan with; it is the only step that needs the network.
 """
 
 from __future__ import annotations
@@ -278,6 +281,15 @@ def main(argv: list[str] | None = None) -> None:
                      help="a raster whose cell size and alignment the maps take; default: the "
                           "leto stage's parent_stands.tif, else the TreeMap snap grid")
 
+    fia = stages.add_parser("fia-evalid", help="a state's FIA EVALID estimates, by county and "
+                                               "for the state, into config/")
+    fia.add_argument("--state", required=True, metavar="FIPS", help="2-digit state FIPS, e.g. 12")
+    fia.add_argument("--eval-grp", default=None, metavar="GRP",
+                     help="EVALIDator evaluation group, e.g. 122025; default: the state's "
+                          "latest with growth accounting")
+    fia.add_argument("--out", type=Path, default=None,
+                     help="default: config/fia_evalid_<state>.csv")
+
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.stage == "leto":
@@ -288,6 +300,10 @@ def main(argv: list[str] | None = None) -> None:
         from pipeline import outputs_stage as stage
         stage.run_outputs(args.run_dir, rasters=stage.RasterSet(args.rasters),
                           qa=stage.QaLevel(args.qa), grid=args.grid)
+    elif args.stage == "fia-evalid":
+        from pipeline import fia_evalid
+        log.info("fia-evalid: wrote %s",
+                 fia_evalid.write_table(args.state, args.eval_grp, args.out))
     elif args.stage == "schedule-merge":
         from pipeline import schedule_partition as sp
         from pipeline.s3_management.tpo_nrum import Period
