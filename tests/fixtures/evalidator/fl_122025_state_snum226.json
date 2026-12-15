@@ -1,0 +1,174 @@
+{
+ "EVALIDatorOutput": {
+  "numeratorAttributeNumber": 226,
+  "numeratorName": "Average annual removals of merchantable bole wood volume of growing-stock trees (at least 5 inches d.b.h.), in cubic feet, on forest land",
+  "FIAorRPAfilter": "RPADEF as the forest land definition.",
+  "selectedInventories": {
+   "stateInventory": [
+    "Florida 122025"
+   ]
+  },
+  "pageVariable": "None",
+  "pageTime": "Current",
+  "rowVariable": "All live stocking",
+  "rowTime": "Current",
+  "columnVariable": "All live stocking",
+  "columnTime": "Current",
+  "estimateNote": "",
+  "filterNonratioEst": "",
+  "row": [
+   {
+    "content": "Total",
+    "column": [
+     {
+      "content": "Total",
+      "cellValueNumerator": 442276817.20748645,
+      "cellSE": 6.0454561846,
+      "cellPlotNumerator": 506
+     },
+     {
+      "content": "Overstocked",
+      "cellValueNumerator": 30912782.32064294,
+      "cellSE": 21.628846463,
+      "cellPlotNumerator": 38
+     },
+     {
+      "content": "Fully stocked",
+      "cellValueNumerator": 115813862.68553366,
+      "cellSE": 13.2032741405,
+      "cellPlotNumerator": 117
+     },
+     {
+      "content": "Medium stocked",
+      "cellValueNumerator": 120445095.06550157,
+      "cellSE": 11.2674146557,
+      "cellPlotNumerator": 140
+     },
+     {
+      "content": "Poorly stocked",
+      "cellValueNumerator": 81907197.90665321,
+      "cellSE": 14.6593204796,
+      "cellPlotNumerator": 107
+     },
+     {
+      "content": "Nonstocked",
+      "cellValueNumerator": 46782858.215353064,
+      "cellSE": 22.8848555634,
+      "cellPlotNumerator": 40
+     },
+     {
+      "content": "Unavailable",
+      "cellValueNumerator": 46415021.013802014,
+      "cellSE": 14.8482795239,
+      "cellPlotNumerator": 104
+     }
+    ]
+   },
+   {
+    "content": "Overstocked",
+    "column": [
+     {
+      "content": "Total",
+      "cellValueNumerator": 30912782.32064294,
+      "cellSE": 21.628846463,
+      "cellPlotNumerator": 38
+     },
+     {
+      "content": "Overstocked",
+      "cellValueNumerator": 30912782.32064294,
+      "cellSE": 21.628846463,
+      "cellPlotNumerator": 38
+     }
+    ]
+   },
+   {
+    "content": "Fully stocked",
+    "column": [
+     {
+      "content": "Total",
+      "cellValueNumerator": 115813862.68553366,
+      "cellSE": 13.2032741405,
+      "cellPlotNumerator": 117
+     },
+     {
+      "content": "Fully stocked",
+      "cellValueNumerator": 115813862.68553366,
+      "cellSE": 13.2032741405,
+      "cellPlotNumerator": 117
+     }
+    ]
+   },
+   {
+    "content": "Medium stocked",
+    "column": [
+     {
+      "content": "Total",
+      "cellValueNumerator": 120445095.06550157,
+      "cellSE": 11.2674146557,
+      "cellPlotNumerator": 140
+     },
+     {
+      "content": "Medium stocked",
+      "cellValueNumerator": 120445095.06550157,
+      "cellSE": 11.2674146557,
+      "cellPlotNumerator": 140
+     }
+    ]
+   },
+   {
+    "content": "Poorly stocked",
+    "column": [
+     {
+      "content": "Total",
+      "cellValueNumerator": 81907197.90665321,
+      "cellSE": 14.6593204796,
+      "cellPlotNumerator": 107
+     },
+     {
+      "content": "Poorly stocked",
+      "cellValueNumerator": 81907197.90665321,
+      "cellSE": 14.6593204796,
+      "cellPlotNumerator": 107
+     }
+    ]
+   },
+   {
+    "content": "Nonstocked",
+    "column": [
+     {
+      "content": "Total",
+      "cellValueNumerator": 46782858.215353064,
+      "cellSE": 22.8848555634,
+      "cellPlotNumerator": 40
+     },
+     {
+      "content": "Nonstocked",
+      "cellValueNumerator": 46782858.215353064,
+      "cellSE": 22.8848555634,
+      "cellPlotNumerator": 40
+     }
+    ]
+   },
+   {
+    "content": "Unavailable",
+    "column": [
+     {
+      "content": "Total",
+      "cellValueNumerator": 46415021.013802014,
+      "cellSE": 14.8482795239,
+      "cellPlotNumerator": 104
+     },
+     {
+      "content": "Unavailable",
+      "cellValueNumerator": 46415021.013802014,
+      "cellSE": 14.8482795239,
+      "cellPlotNumerator": 104
+     }
+    ]
+   }
+  ],
+  "citation": "USDA Forest Service, Forest Inventory and Analysis Program, Tue, 15 Dec 2026 19:49:20 GMT. Forest Inventory FIADB-API web-application Version 2.1.2. St. Paul, MN: U.S. Department of Agriculture, Forest Service, Northern Research Station. [Available only on internet: http://apps.fs.usda.gov/fiadb-api/evalidator]",
+  "startTime": "Tue Dec 15 19:49:19 GMT",
+  "endTime": "Tue Dec 15 19:49:20 GMT"
+ }
+}
