@@ -1,7 +1,7 @@
 """Figures D and E of the ``outputs`` stage: county harvest and county deviation from TPO.
 
 Run through the stage on the outputs-stage fixture (`tests/test_outputs_stage.py`), whose
-configured county layer holds two counties: Baker (12003) and Miami-Dade under its old code
+configured county layer holds Baker (12003) and Miami-Dade under its old code
 (12025). ``two_counties`` splits the fixture's plan between Baker and Miami-Dade, keyed 12086.
 """
 

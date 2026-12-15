@@ -113,11 +113,12 @@ def _deviation() -> pd.DataFrame:
 
 
 COUNTY_LAYER = {"12003": ("Baker", (-82.45, 30.13, -82.05, 30.55)),     # ADMIN_FIPS -> name, box
-                "12025": ("Dade", (-80.85, 25.25, -80.15, 25.95))}      # Miami-Dade's old code
+                "12025": ("Dade", (-80.85, 25.25, -80.15, 25.95)),      # Miami-Dade's old code
+                "13001": ("Appling", (-82.55, 31.55, -82.15, 31.95))}   # a multi-state run's
 
 
 def _county_layer(path) -> None:
-    """A two-county boundary layer shaped like the configured one: NAD83 lon/lat, ADMIN_FIPS."""
+    """A county boundary layer shaped like the configured one: NAD83 lon/lat, ADMIN_FIPS."""
     gpd.GeoDataFrame([{"ADMIN_FIPS": f, "NAME": name, "geometry": box(*bounds)}
                       for f, (name, bounds) in COUNTY_LAYER.items()],
                      crs="EPSG:4269").to_file(path, driver="GPKG")
@@ -133,7 +134,7 @@ def _write_grid(path, x0=X0 - 300, y0=Y0 + 300) -> None:
 @pytest.fixture
 def run_dir(tmp_path, monkeypatch):
     """A run folder after ``schedule``: stands, library, cycles, keyfiles, plan and units; the
-    configured county layer is a two-county fixture."""
+    configured county layer is a fixture (`COUNTY_LAYER`)."""
     d = tmp_path / "run"
     d.mkdir()
     stands = pd.DataFrame([{"unit_id": u, "PLT_CN": p, "county": "Baker", "owner_class": o,

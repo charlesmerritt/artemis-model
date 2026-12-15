@@ -50,6 +50,7 @@ class FigureInputs:
     plan: pd.DataFrame           # plan.csv.gz, ``stand_id`` read as ``unit_id``
     grid: Grid                   # the stage's raster grid
     cycle_years: int             # the projection's cycle length: per-cycle volume / this = per year
+    stage_years: tuple[int, ...] = ()   # the calendar years the maps show (``--figure-years``)
 
 
 class CanonicalFigure(NamedTuple):
