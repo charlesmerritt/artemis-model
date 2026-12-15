@@ -11,7 +11,7 @@ the figure's scale and in the run's CRS, so the CSV holds everything the PNG dra
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 import geopandas as gpd
@@ -88,10 +88,12 @@ def with_outlines(frame: pd.DataFrame, crs: str) -> pd.DataFrame:
 
 
 def county_map(frame: pd.DataFrame, values: pd.Series, cmap: Colormap, norm: Normalize, *,
-               title: str, subtitle: str, label: str, no_value: str | None = None) -> Figure:
+               title: str, subtitle: str, label: str, no_value: str | None = None,
+               flags: Mapping[str, pd.Series] | None = None) -> Figure:
     """A choropleth of ``frame``'s outlines coloured by ``values`` on ``cmap``/``norm``, with a
     colour bar named ``label``. A county without a value is hatched, never coloured, and the
-    legend names it ``no_value``."""
+    legend names it ``no_value``. ``flags`` (legend label -> mask of counties without a value)
+    draws each such category in a pattern of its own instead."""
     fig = Figure(figsize=(style.WIDTH * 0.7, style.WIDTH * 0.62))
     ax = fig.subplots()
     shapes = gpd.GeoSeries(shapely.from_wkt(frame["geometry_wkt"]), index=frame.index)
@@ -99,10 +101,20 @@ def county_map(frame: pd.DataFrame, values: pd.Series, cmap: Colormap, norm: Nor
     if filled.any():
         shapes[filled].plot(ax=ax, color=[cmap(norm(v)) for v in values[filled]],
                             edgecolor=style.SURFACE, linewidth=0.5)
-    if (~filled).any():
-        shapes[~filled].plot(ax=ax, **_HATCHED, linewidth=0.5)
+    legend = []
+    flagged = pd.Series(False, index=frame.index)
+    for (flag, mask), pattern in zip((flags or {}).items(), _FLAGGED, strict=False):
+        mask = mask & ~filled
+        flagged |= mask
+        if mask.any():
+            shapes[mask].plot(ax=ax, **pattern, linewidth=0.5)
+        legend.append(Patch(**pattern, label=flag))
+    if (~filled & ~flagged).any():
+        shapes[~filled & ~flagged].plot(ax=ax, **_HATCHED, linewidth=0.5)
     if no_value is not None:
-        ax.legend(handles=[Patch(**_HATCHED, label=no_value)], loc="lower left")
+        legend.insert(0, Patch(**_HATCHED, label=no_value))
+    if legend:
+        ax.legend(handles=legend, loc="lower left")
     ax.set_aspect("equal")
     ax.set_axis_off()
     over, under = bool(values.max() > norm.vmax), bool(values.min() < norm.vmin)
@@ -118,3 +130,7 @@ def county_map(frame: pd.DataFrame, values: pd.Series, cmap: Colormap, norm: Nor
 _EXTEND = {(False, False): "neither", (True, False): "max", (False, True): "min",
            (True, True): "both"}     # (values above the scale, values below it): the bar's arrows
 _HATCHED = {"facecolor": style.SURFACE, "edgecolor": style.INK_SECONDARY, "hatch": "////"}
+_FLAGGED = ({"facecolor": style.NEUTRAL, "edgecolor": style.INK_SECONDARY, "hatch": "...."},
+            {"facecolor": style.SURFACE, "edgecolor": style.INK_SECONDARY, "hatch": "xxxx"},
+            {"facecolor": style.NEUTRAL, "edgecolor": style.INK_SECONDARY, "hatch": "\\\\"})
+# ``flags``' patterns, in order: each apart from the others and from the no-value hatch
