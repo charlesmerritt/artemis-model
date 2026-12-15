@@ -54,6 +54,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 
@@ -98,12 +99,33 @@ class Prescription:
 GROW_ONLY_UNIT_CLASSES = frozenset({"riparian", "non_timberland"})
 
 
+class PrescriptionFamily(StrEnum):
+    """What kind of management a prescription is: each prescription's required ``family``."""
+
+    NO_MANAGEMENT = "no_management"                  # no harvest entry
+    COMMERCIAL_THIN = "commercial_thin"              # thins, no regeneration harvest
+    REGENERATION_HARVEST = "regeneration_harvest"    # any regeneration harvest
+
+
+def prescription_families(config: dict) -> dict[str, PrescriptionFamily]:
+    """Each prescription's family; a prescription without a valid one is named in the error."""
+    families = {}
+    for name, spec in config["prescriptions"].items():
+        family = spec.get("family")
+        if family not in PrescriptionFamily:
+            raise ValueError(f"prescription {name!r} has family {family!r}: declare one of "
+                             f"{[f.value for f in PrescriptionFamily]} in management_regimes.yaml")
+        families[name] = PrescriptionFamily(family)
+    return families
+
+
 @lru_cache(maxsize=None)
 def load_regimes_config(path: str | None = None) -> dict:
-    """Load and cache `config/management_regimes.yaml`."""
+    """Load and cache `config/management_regimes.yaml`, checking its policy and families."""
     with open(Path(path) if path else CONFIG_PATH) as f:
         config = yaml.safe_load(f)
     HarvestEligibilityPolicy.from_config(config)
+    prescription_families(config)
     return config
 
 
