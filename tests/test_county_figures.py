@@ -78,3 +78,75 @@ def test_a_run_county_missing_from_the_layer_stops_the_figures(two_counties):
 
     with pytest.raises(UnknownCounty, match="12001"):
         _canonical(two_counties)
+
+
+def _county_targets(d, targets: dict[str, float]) -> None:
+    """The fixture's deviation file with its county rows replaced: ``targets`` ft³ per cycle."""
+    dev = pd.read_csv(d / run.DEVIATION, dtype={"county_fips": str})
+    rows = [{"level": "county", "county_fips": f, "cycle": c, "calendar_year": 2022 + 5 * c,
+             "target_cuft": t} for f, t in targets.items() for c in range(1, fixture.N_CYCLES + 1)]
+    pd.concat([dev[dev["level"] != "county"], pd.DataFrame(rows)]).to_csv(d / run.DEVIATION,
+                                                                          index=False)
+
+
+def test_figure_e_gives_each_countys_horizon_deviation_and_flags_a_county_without_a_target(
+        two_counties):
+    _county_targets(two_counties, {BAKER: 100.0, MIAMI_DADE: 0.0})
+
+    _canonical(two_counties)
+
+    e = _csv(two_counties, DEVIATION).set_index("county_fips")
+    assert e.loc[BAKER, "volume_mcuft"] == pytest.approx(1350 / 1e6)
+    assert e.loc[BAKER, "target_mcuft"] == pytest.approx(1000 / 1e6)
+    assert e.loc[BAKER, "deviation_pct"] == pytest.approx(35.0)
+    assert e.loc[BAKER, "target_status"] == "tpo_target"
+    assert e.loc[MIAMI_DADE, "volume_mcuft"] == pytest.approx(900 / 1e6)
+    assert e.loc[MIAMI_DADE, "target_status"] == "no_target"
+    assert pd.isna(e.loc[MIAMI_DADE, "deviation_pct"])          # never 0 %, never ±inf
+
+
+def test_a_target_keyed_12025_joins_miami_dade_keyed_12086_in_the_plan(two_counties):
+    _county_targets(two_counties, {BAKER: 100.0, "12025": 60.0})
+
+    _canonical(two_counties)
+
+    e = _csv(two_counties, DEVIATION).set_index("county_fips")
+    assert e.loc[MIAMI_DADE, "target_status"] == "tpo_target"
+    assert e.loc[MIAMI_DADE, "deviation_pct"] == pytest.approx(50.0)       # 900 vs 600 ft³
+    assert len(e) == 2
+
+
+def test_a_county_without_a_row_in_the_deviation_file_has_no_target(two_counties):
+    _county_targets(two_counties, {BAKER: 100.0})
+
+    _canonical(two_counties)
+
+    e = _csv(two_counties, DEVIATION).set_index("county_fips")
+    assert e.loc[MIAMI_DADE, "target_status"] == "no_target"
+    assert pd.isna(e.loc[MIAMI_DADE, "target_mcuft"])
+
+
+def test_a_single_landscape_deviation_file_still_draws_d_and_e_has_no_county_targets(
+        two_counties):
+    single = pd.DataFrame([{"dimension": d, "key": k, "cycle": c, "calendar_year": 2022 + 5 * c,
+                            "volume_cuft": 0.0, "target_cuft": t}
+                           for d, k, t in [("county", "Baker", 9999.0),
+                                           ("owner_group", "Private", 1000.0),
+                                           ("owner_group", "Other public", 500.0)]
+                           for c in range(1, fixture.N_CYCLES + 1)])
+    single.to_csv(two_counties / run.DEVIATION, index=False)
+
+    _canonical(two_counties)
+
+    assert len(_csv(two_counties, HARVEST)) == 2
+    e = _csv(two_counties, DEVIATION)
+    assert set(e["target_status"]) == {"no_target"} and e["deviation_pct"].isna().all()
+    assert (two_counties / os_.FIGURES_DIR / f"{DEVIATION}.png").exists()
+
+
+def test_figures_d_and_e_are_on_the_contact_sheet(two_counties):
+    _canonical(two_counties)
+
+    page = (two_counties / os_.FIGURES_DIR / "index.html").read_text()
+    for stem in (HARVEST, DEVIATION):
+        assert f'src="{stem}.png"' in page and f'href="{stem}.csv"' in page
