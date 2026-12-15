@@ -567,3 +567,11 @@ def test_main_outputs_writes_the_canonical_figures(run_dir):
 
     assert (run_dir / os_.FIGURES_DIR / "index.html").exists()
     assert json.loads((run_dir / os_.RECORD).read_text())["figures"] == "canonical"
+
+
+def test_main_outputs_refuses_canonical_figures_without_vegetation_at_argument_time(run_dir, capsys):
+    with pytest.raises(SystemExit):
+        run.main(["outputs", str(run_dir), "--rasters", "activity", "--figures", "canonical"])
+
+    assert "--rasters" in capsys.readouterr().err
+    assert not (run_dir / os_.OUT_DIR).exists()

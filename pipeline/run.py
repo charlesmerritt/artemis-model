@@ -291,6 +291,10 @@ def main(argv: list[str] | None = None) -> None:
         build_library(args.run_dir, args.workers, args.layout, args.fvs_bin)
     elif args.stage == "outputs":
         from pipeline import outputs_stage as stage
+        try:
+            stage.check_figure_rasters(stage.RasterSet(args.rasters), stage.FigureSet(args.figures))
+        except stage.FiguresNeedVegetation as e:
+            parser.error(str(e))
         stage.run_outputs(args.run_dir, rasters=stage.RasterSet(args.rasters),
                           qa=stage.QaLevel(args.qa), grid=args.grid,
                           figures=stage.FigureSet(args.figures))

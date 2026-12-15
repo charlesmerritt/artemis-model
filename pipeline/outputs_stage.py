@@ -555,13 +555,18 @@ def _write_rasters(run_dir: Path, table: pd.DataFrame, planned: gpd.GeoDataFrame
     return counts
 
 
+def check_figure_rasters(rasters: RasterSet, figures: FigureSet) -> None:
+    """The figures draw the vegetation COGs: ``canonical`` needs a raster set that writes them."""
+    if figures is FigureSet.CANONICAL and not rasters.vegetation:
+        raise FiguresNeedVegetation(f"--figures {figures} draws the vegetation COGs: use "
+                                    f"--rasters all or vegetation, not {rasters}")
+
+
 def run_outputs(run_dir: Path, *, rasters: RasterSet = RasterSet.ALL, qa: QaLevel = QaLevel.FULL,
                 grid: Path | None = None, figures: FigureSet = FigureSet.NONE) -> OutputsRun:
     """The stage: table, rasters and QA for a scheduled ``run_dir``; see the module docstring."""
     run_dir = Path(run_dir)
-    if figures is FigureSet.CANONICAL and not rasters.vegetation:
-        raise FiguresNeedVegetation(f"--figures {figures} draws the vegetation COGs: use "
-                                    f"--rasters all or vegetation, not {rasters}")
+    check_figure_rasters(rasters, figures)
     # A rerun sets the last outputs aside rather than deleting them: a failure then leaves
     # nothing stale in place beside a new plan, and the last good outputs are not lost.
     aside = [(run_dir / cur, run_dir / prev) for cur, prev in
