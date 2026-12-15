@@ -6,7 +6,11 @@ The ``outputs`` stage compares the plan with FIA without touching the network, s
 estimates are fetched once by this step into a committed table, ``config/fia_evalid_<SS>.csv``
 (:func:`table_path`; Florida is ``config/fia_evalid_12.csv``). Without ``--eval-grp`` the
 step takes the state's latest evaluation group with growth accounting (current volume,
-growth and removals: :func:`latest_eval_grp`).
+growth and removals: :func:`latest_eval_grp`). The latest may be newer than a run's start
+year: label comparisons with the table's ``eval_grp``, and pin ``--eval-grp`` to match a vintage.
+
+``config/fia_evalid_12.csv`` is Florida's group 122025 (inventory years 2016-2025), fetched
+2026-12-15 with ``main.py fia-evalid --state 12``; each row carries its own provenance.
 
 Each :class:`Attribute` (forest land, growing stock) is queried twice: once by county, once
 for the whole state. The state row is FIA's own state estimate. Never sum county rows into a
@@ -23,7 +27,9 @@ The table has one row per (geography, attribute), with columns :data:`COLUMNS`:
 * ``attribute`` -- :class:`Attribute` value, its unit in its name; ``snum`` -- its EVALIDator
   attribute number
 * ``estimate``, ``se_pct`` (sampling error, % of the estimate), ``plots`` (plots contributing).
-  A county where no plot shows the attribute reads 0, 0, 0. Net growth can be negative.
+  A county where no plot shows the attribute reads 0, 0, 0. A county with no forest plot at
+  all has no rows: no FIA estimate, not missing data (Florida's Broward, 12011). Net growth
+  can be negative (five panhandle counties after Hurricane Michael in Florida's 122025).
 * ``eval_grp`` -- the evaluation group queried; ``query`` -- the request's parameters, JSON;
   ``fetched_on`` -- the server's date on the response's citation; ``source`` -- the endpoint
 
