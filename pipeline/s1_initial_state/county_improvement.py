@@ -77,6 +77,7 @@ import argparse
 import json
 import re
 import resource
+import sys
 import time
 import traceback
 from collections.abc import Mapping, Sequence
@@ -1070,11 +1071,17 @@ def stitch(fips_list: list[str], out_root: Path, inputs: Inputs, name: str = AOI
 
 
 def run_manifest(total: dict, inputs: Inputs) -> dict:
-    """What produced the AOI outputs: the decision settings and the input paths."""
+    """What produced the AOI outputs: the decision settings and the input paths.
+
+    ``inputs.obata`` is the Obata raster the recipe read (add_back_ids reads it from here),
+    whichever flag or region file supplied it.
+    """
+    read = {k: v for k, v in vars(inputs).items() if k not in OBATA_INPUT.values()}
+    read["obata"] = inputs.obata_for(Recipe(total["recipe"]))
     return {"counties": total["counties"], "recipe": total.get("recipe"), "rule": total["rule"],
             "disturbance_window": total.get("disturbance_window"),
             "evt_gate": total["evt_gate"]["policy"], "methods": total["methods"],
-            "inputs": {k: None if v is None else str(v) for k, v in vars(inputs).items()}}
+            "inputs": {k: None if v is None else str(v) for k, v in read.items()}}
 
 
 # ── holes before and after ──────────────────────────────────────────────────────────────
@@ -1256,13 +1263,15 @@ def log_run(out_root: Path, record: dict) -> None:
         fh.write(json.dumps(record) + "\n")
 
 
-def done_counties(out_root: Path, recipe: Recipe) -> set[str]:
-    """Counties a run under ``recipe`` logged ok and whose outputs are still there."""
+def done_counties(out_root: Path, recipe: Recipe, obata: Path | None) -> set[str]:
+    """Counties a run under ``recipe`` logged ok from the ``obata`` raster, whose outputs are
+    still there; one decided from another Obata raster (or before runs logged it) reruns."""
     log = out_root / RUN_LOG
     if not log.exists():
         return set()
     rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
     return {r["fips"] for r in rows if r["status"] == "ok" and r.get("recipe") == str(recipe)
+            and "obata" in r and r["obata"] == (None if obata is None else str(obata))
             and (county_dir(out_root, r["fips"]) / "summary.json").exists()}
 
 
@@ -1273,7 +1282,8 @@ def peak_rss_gb() -> float:
 def run_county(fips: str, recipe: Recipe, inputs: Inputs, out_root: Path, **options) -> dict:
     """One county, its wall time and peak memory, or its traceback; never raises."""
     t = time.perf_counter()
-    record: dict = {"fips": fips, "recipe": str(recipe)}
+    obata = inputs.obata_for(recipe)
+    record: dict = {"fips": fips, "recipe": str(recipe), "obata": None if obata is None else str(obata)}
     try:
         s = improve_county(fips, inputs, out_root, recipe=recipe, **options)
         record.update(status="ok", added_back_acres=s["added_back_acres"], patches=s["patches"],
@@ -1287,7 +1297,7 @@ def run_county(fips: str, recipe: Recipe, inputs: Inputs, out_root: Path, **opti
 def run_counties(fips_list: list[str], recipe: Recipe, inputs: Inputs, out_root: Path, *,
                  workers: int, sizes: Mapping[str, int], **options) -> list[dict]:
     """The counties not yet done, each in a fresh process, logged to ``run_log.jsonl``."""
-    done = done_counties(out_root, recipe)
+    done = done_counties(out_root, recipe, inputs.obata_for(recipe))
     big, rest = run_batches({f: sizes[f] for f in fips_list if f not in done})
     records = []
     for batch, n in ((big, 1), (rest, workers)):
@@ -1334,13 +1344,19 @@ def check_stitched(out_dir: Path, inputs: Inputs) -> dict:
 def missing_inputs(recipes: Sequence[Recipe], inputs: Inputs) -> list[str]:
     """What ``recipes`` read that is not there: a flag never given, or a file not on disk."""
     scene = [str(r) for r in recipes if r.obata is ObataCoverage.SCENE]
-    if scene and inputs.obata is None:
-        return [f"--obata-tif (recipes {', '.join(scene)})"]
+    flags = [f"--obata-tif (recipes {', '.join(scene)})"] if scene and inputs.obata is None else []
     zoned = any(r.hole_model is HoleModel.ZONES for r in recipes)
     paths = [inputs.scored, inputs.model, inputs.ownership, inputs.hansen,
              *dict.fromkeys(inputs.obata_for(r) for r in recipes),
              *((inputs.zones, inputs.zone_table, inputs.zone_scored) if zoned else ())]
-    return [str(p) for p in paths if not p.exists()]
+    return flags + [str(p) for p in paths if p is not None and not p.exists()]
+
+
+def ignored_flags(recipes: Sequence[Recipe], inputs: Inputs) -> list[str]:
+    """Flags given that no selected recipe reads."""
+    if inputs.obata is None or any(r.obata is ObataCoverage.SCENE for r in recipes):
+        return []
+    return [f"--obata-tif (recipe {', '.join(map(str, recipes))} reads the region's obata.tif)"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -1382,6 +1398,8 @@ def main() -> None:
     absent = missing_inputs(args.recipes, inputs)
     if absent:
         raise SystemExit(f"missing inputs (run region_inputs first): {absent}")
+    for flag in ignored_flags(args.recipes, inputs):
+        print(f"ignored: {flag}", file=sys.stderr)
     fips = state_counties(inputs.counties, args.state) if args.state else (
         args.counties or list(AOI_COUNTIES))
     name = args.stitch_name or stitch_name(args.state, fips)

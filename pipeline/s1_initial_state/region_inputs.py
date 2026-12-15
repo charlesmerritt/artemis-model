@@ -473,6 +473,12 @@ def write_obata(region: Region, grid: Grid, land: Iterable, candidates, runs: Pa
     land = list(land)
     plan = obs.plan(grid, land, candidates)
     rasters = obs.require_runs(runs, [s.scene for s in plan.scenes])
+    # every scene's manifest read before a raster is written: no obata.tif without its record
+    record = {"rule": "nearest covering scene centre", "uncovered_land_px": plan.uncovered_land_px,
+              "scenes": [{"index": i, "scene": str(s.scene), "run": obs.run_name(s.scene),
+                          "land_acres": round(px * ACRES_PER_PIXEL, 1),
+                          **obs.calibration(runs, s.scene)}
+                         for i, (s, px) in enumerate(zip(plan.scenes, plan.land_px))]}
     profile = dict(driver="GTiff", width=grid.shape[1], height=grid.shape[0], count=1,
                    crs=project_crs(), transform=grid.transform, tiled=True, blockxsize=512,
                    blockysize=512, compress="deflate", BIGTIFF="IF_SAFER")
@@ -486,11 +492,6 @@ def write_obata(region: Region, grid: Grid, land: Iterable, candidates, runs: Pa
             block = Grid(grid.transform * Affine.translation(0, r0), (n, grid.shape[1]))
             values = obs.mosaic_block(block, plan.assignment[r0:r0 + n], rasters)
             dst.write(values, 1, window=Window(0, r0, grid.shape[1], n))
-    record = {"rule": "nearest covering scene centre", "uncovered_land_px": plan.uncovered_land_px,
-              "scenes": [{"index": i, "scene": str(s.scene), "run": obs.run_name(s.scene),
-                          "land_acres": round(px * ACRES_PER_PIXEL, 1),
-                          **obs.calibration(runs, s.scene)}
-                         for i, (s, px) in enumerate(zip(plan.scenes, plan.land_px))]}
     (region.dir / "obata_scenes.json").write_text(json.dumps(record, indent=2))
     return record
 

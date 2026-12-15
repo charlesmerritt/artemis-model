@@ -154,3 +154,19 @@ def test_the_overlay_is_fl5s_p17r39_window_with_path_and_row_left_to_the_command
     assert {s: c["sample_cloud_cover_lt"] for s, c in ours["sensors"].items()} == {
         "L5": 100, "L7": 100, "L8": 100}
     assert str(obs.OVERLAY) in obs.geepipe_command(obs.Scene(15, 42))
+
+
+def test_write_obata_writes_nothing_when_a_scenes_manifest_is_missing(tmp_path):
+    from pipeline.s1_initial_state.county_improvement import Region
+    from pipeline.s1_initial_state.region_inputs import write_obata
+
+    runs, a = tmp_path / "runs", obs.Scene(1, 1)
+    path = obs.lastdist_path(runs, a)
+    path.parent.mkdir(parents=True)
+    _lastdist(path, 0, 30, np.full((1, 4), 2014))          # no manifest.json beside it
+    region = Region(tmp_path / "fl")
+    region.dir.mkdir()
+    with pytest.raises(Exception):
+        write_obata(region, Grid(from_origin(0, 30, 30, 30), (1, 4)), [box(0, 0, 120, 30)],
+                    [obs.SceneFootprint(a, box(0, 0, 120, 30))], runs)
+    assert not region.obata.exists() and not region.obata_scenes.exists()
