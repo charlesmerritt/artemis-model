@@ -5,6 +5,7 @@ import json
 import pandas as pd
 import pytest
 
+from pipeline import outputs_stage as os_
 from pipeline import run
 from tests.test_outputs_stage import _canonical, _figure_csv, run_dir  # noqa: F401
 
@@ -93,3 +94,36 @@ def test_without_library_sizes_in_the_plan_options_per_unit_come_from_the_librar
 
     # Each unit's plot has two prescriptions in the fixture library.
     assert h.loc[("trajectory_library", "options_per_unit_mean"), "value"] == 2.0
+
+
+def test_the_schedule_step_gives_the_horizon_harvest_against_the_target(repaired_run):
+    h = _funnel(repaired_run)
+
+    # Plan: 3 ac x (50 + 400) Private + 3 ac x 300 Other public; targets 1500 ft³ x 10 cycles.
+    assert h.loc[("schedule", "horizon_harvest_mcuft"), "value"] == pytest.approx(2250 / 1e6)
+    assert h.loc[("schedule", "horizon_target_mcuft"), "value"] == pytest.approx(15000 / 1e6)
+
+
+def test_without_a_repair_the_step_is_absent_and_the_rest_still_draw(run_dir):  # noqa: F811
+    _write_leto_record(run_dir)                                # leto.json names no repair
+
+    _canonical(run_dir)
+
+    h = _figure_csv(run_dir, FUNNEL)
+    assert list(dict.fromkeys(h["step"])) == ["leto", "trajectory_library", "schedule"]
+    assert (run_dir / os_.FIGURES_DIR / f"{FUNNEL}.png").exists()
+
+
+def test_a_run_folder_without_a_leto_record_has_no_repair_step(run_dir):  # noqa: F811
+    h = _funnel(run_dir)
+
+    assert "raster_repair" not in h.index.get_level_values("step")
+
+
+def test_a_repair_that_does_not_cover_the_runs_counties_stops_the_figures(run_dir):  # noqa: F811
+    repair = _write_repair(run_dir)
+    pd.DataFrame(REPAIR_COUNTIES[1:]).to_csv(repair / "county_summaries.csv", index=False)
+    _write_leto_record(run_dir, repair)
+
+    with pytest.raises(FileNotFoundError, match="12003"):
+        _canonical(run_dir)
