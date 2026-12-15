@@ -301,10 +301,19 @@ def test_gate_rejections_sum_over_counties_by_evt_class():
 def test_the_run_manifest_records_the_gate_rule_and_inputs():
     total = {"counties": ["12003 Baker"], "rule": "union", "methods": {"bookends": "run"},
              "evt_gate": {"policy": "evt2022_agriculture_developed_v2", "rejected_acres": 1.0}}
-    m = run_manifest(total, Inputs(hansen=Path("/x/hansen.tif")))
+    m = run_manifest(total | {"recipe": "v4"}, Inputs(hansen=Path("/x/hansen.tif")))
     assert m["evt_gate"] == "evt2022_agriculture_developed_v2"
     assert m["rule"] == "union" and m["counties"] == ["12003 Baker"]
     assert m["inputs"]["hansen"] == "/x/hansen.tif" and m["inputs"]["obata"] is None
+
+
+def test_the_run_manifest_names_the_obata_raster_the_recipe_read():
+    total = {"counties": [], "rule": "union", "methods": {}, "evt_gate": {"policy": "p"}}
+    inputs = Inputs(obata=Path("/x/p17r39.tif"), statewide_obata=Path("/fl/obata.tif"))
+    v5 = run_manifest(total | {"recipe": "v5"}, inputs)["inputs"]
+    v4 = run_manifest(total | {"recipe": "v4"}, inputs)["inputs"]
+    assert v5["obata"] == "/fl/obata.tif" and v4["obata"] == "/x/p17r39.tif"
+    assert "statewide_obata" not in v5 and "statewide_obata" not in v4
 
 
 def test_gate_rejected_is_a_raw_proposal_the_gate_stripped_from_every_method():
@@ -409,7 +418,7 @@ def test_patch_rejections_and_the_window_sum_into_the_aoi_total():
 def test_the_run_manifest_records_the_disturbance_window():
     total = {"counties": ["12003 Baker"], "rule": "union", "methods": {"bookends": "run"},
              "evt_gate": {"policy": "evt2022_agriculture_v1"}, "disturbance_window": "2012_2022"}
-    assert run_manifest(total, Inputs())["disturbance_window"] == "2012_2022"
+    assert run_manifest(total | {"recipe": "v4"}, Inputs())["disturbance_window"] == "2012_2022"
 
 
 def test_stitch_places_counties_whose_grids_start_inside_the_mosaic(tmp_path):
@@ -537,13 +546,14 @@ def test_every_recipe_refuses_inputs_missing_a_raster_it_reads(recipe):
 
     region = Inputs.for_region(Path("region"), obata=Path("o.tif"))
     recipe.require(region)
-    with pytest.raises(ValueError, match="obata"):
-        recipe.require(replace(region, obata=None))
+    obata_field = "statewide_obata" if recipe.obata.name == "STATEWIDE" else "obata"
+    with pytest.raises(ValueError, match=obata_field):
+        recipe.require(replace(region, **{obata_field: None}))
     with pytest.raises(ValueError, match="hansen"):
         recipe.require(replace(region, hansen=None))
     # No region: the AlphaEarth scores and model are per region, never Florida's by default.
     with pytest.raises(ValueError, match="scored, model, ownership"):
-        recipe.require(Inputs(obata=Path("o.tif"), hansen=Path("h.tif")))
+        recipe.require(Inputs(obata=Path("o.tif"), statewide_obata=Path("s.tif"), hansen=Path("h.tif")))
 
 
 def test_improve_county_checks_the_recipe_inputs_before_reading_anything(tmp_path):
@@ -592,13 +602,39 @@ def test_the_cli_has_no_flag_that_overrides_part_of_a_recipe(flag):
         parse_args([*DETECTORS, flag, "union"])
 
 
-def test_the_cli_needs_the_obata_raster_and_the_region_inputs():
+def test_the_cli_needs_the_region_inputs():
     from pipeline.s1_initial_state.county_improvement import parse_args
 
     with pytest.raises(SystemExit):
-        parse_args(["--region-dir", "region"])
-    with pytest.raises(SystemExit):
         parse_args(["--obata-tif", "o.tif"])
+
+
+def test_a_scene_recipe_needs_the_obata_tif_and_v5_the_regions_obata(tmp_path):
+    from pipeline.s1_initial_state.county_improvement import Region, missing_inputs
+
+    region = Region(tmp_path)
+    for path in (region.scored, region.model, region.ownership, region.hansen, region.zones,
+                 region.zone_table, region.zone_scored):
+        path.touch()
+    inputs = Inputs.for_region(tmp_path, obata=None)
+    assert missing_inputs([Recipe.V4], inputs) == ["--obata-tif (recipes v4)"]
+    assert missing_inputs([Recipe.V5], inputs) == [str(region.obata)]
+    assert missing_inputs([Recipe.V4, Recipe.V5], inputs) == ["--obata-tif (recipes v4)",
+                                                              str(region.obata)]
+    region.obata.touch()
+    assert missing_inputs([Recipe.V5], inputs) == []
+    scene = tmp_path / "p17r39.tif"
+    with_scene = Inputs.for_region(tmp_path, obata=scene)
+    assert missing_inputs([Recipe.V4, Recipe.V5], with_scene) == [str(scene)]
+
+
+def test_an_obata_tif_no_selected_recipe_reads_is_named_as_ignored():
+    from pipeline.s1_initial_state.county_improvement import ignored_flags
+
+    given = Inputs(obata=Path("p17r39.tif"))
+    assert ignored_flags([Recipe.V5], given) == ["--obata-tif (recipe v5 reads the region's obata.tif)"]
+    assert ignored_flags([Recipe.V4, Recipe.V5], given) == []
+    assert ignored_flags([Recipe.V5], Inputs()) == []
 
 
 def test_the_cli_takes_a_county_list_or_a_state_not_both():
@@ -681,12 +717,36 @@ def test_a_county_is_done_once_a_run_logged_ok_and_left_its_summary(tmp_path):
     for fips, status, recipe in (("12001", "error", "v4"), ("12001", "ok", "v4"),
                                  ("12003", "ok", "v4"), ("12005", "error", "v4"),
                                  ("12007", "ok", "v3")):
-        log_run(tmp_path, {"fips": fips, "status": status, "recipe": recipe})
+        log_run(tmp_path, {"fips": fips, "status": status, "recipe": recipe, "obata": "o.tif"})
     for fips in ("12001", "12005", "12007"):
         county_dir(tmp_path, fips).mkdir(parents=True)
         (county_dir(tmp_path, fips) / "summary.json").write_text(json.dumps({}))
-    assert done_counties(tmp_path, Recipe.V4) == {"12001"}
-    assert done_counties(tmp_path, Recipe.V3) == {"12007"}
+    assert done_counties(tmp_path, Recipe.V4, Path("o.tif")) == {"12001"}
+    assert done_counties(tmp_path, Recipe.V3, Path("o.tif")) == {"12007"}
+
+
+def test_a_county_decided_from_another_obata_raster_is_not_done(tmp_path):
+    import json
+
+    from pipeline.s1_initial_state.county_improvement import county_dir, done_counties, log_run
+
+    log_run(tmp_path, {"fips": "12001", "status": "ok", "recipe": "v5", "obata": "/x/p17r39.tif"})
+    log_run(tmp_path, {"fips": "12003", "status": "ok", "recipe": "v5"})   # logged before the source was
+    log_run(tmp_path, {"fips": "12005", "status": "ok", "recipe": "v5", "obata": "/fl/obata.tif"})
+    for fips in ("12001", "12003", "12005"):
+        county_dir(tmp_path, fips).mkdir(parents=True)
+        (county_dir(tmp_path, fips) / "summary.json").write_text(json.dumps({}))
+    assert done_counties(tmp_path, Recipe.V5, Path("/fl/obata.tif")) == {"12005"}
+
+
+def test_a_county_run_logs_the_obata_raster_it_read(tmp_path, monkeypatch):
+    from pipeline.s1_initial_state import county_improvement as ci
+
+    monkeypatch.setattr(ci, "improve_county", lambda *a, **k: {"added_back_acres": 1.0,
+                                                               "patches": 1, "pad_px": 0})
+    inputs = Inputs(obata=Path("/x/p17r39.tif"), statewide_obata=Path("/fl/obata.tif"))
+    assert ci.run_county("12001", Recipe.V5, inputs, tmp_path)["obata"] == "/fl/obata.tif"
+    assert ci.run_county("12001", Recipe.V4, inputs, tmp_path)["obata"] == "/x/p17r39.tif"
 
 
 def test_a_failing_county_is_logged_with_its_traceback_not_raised(tmp_path, monkeypatch):
@@ -982,3 +1042,29 @@ def test_each_zone_takes_the_thresholds_of_the_model_it_was_folded_into(tmp_path
     gates = zone_gates(tmp_path / "zones.csv", tmp_path / "hole_model.json")
     assert {z: (g.similarity_threshold, g.decision_threshold) for z, g in gates.items()} == {
         1: (0.9, 0.4), 2: (0.8, 0.6), 3: (0.7, 0.5)}
+
+
+def test_v5_reads_the_regions_statewide_obata_and_v1_to_v4_the_scene_given():
+    from dataclasses import replace
+
+    from pipeline.s1_initial_state.county_improvement import ObataCoverage
+
+    assert Recipe.V5.obata is ObataCoverage.STATEWIDE
+    assert {r.obata for r in (Recipe.V1, Recipe.V2, Recipe.V3, Recipe.V4)} == {ObataCoverage.SCENE}
+    region = Inputs.for_region(Path("/r/fl"), obata=Path("p17r39.tif"))
+    assert region.statewide_obata == Path("/r/fl/obata.tif")
+    assert region.obata_for(Recipe.V4) == Path("p17r39.tif")
+    assert region.obata_for(Recipe.V5) == Path("/r/fl/obata.tif")
+    # v5 runs without a scene raster; v4 does not run without one.
+    Recipe.V5.require(replace(region, obata=None))
+    with pytest.raises(ValueError, match="statewide_obata"):
+        Recipe.V5.require(replace(region, statewide_obata=None))
+    with pytest.raises(ValueError, match="obata"):
+        Recipe.V4.require(replace(region, obata=None))
+
+
+def test_the_obata_tif_flag_is_needed_only_by_a_scene_recipe():
+    from pipeline.s1_initial_state.county_improvement import parse_args
+
+    args = parse_args(["--region-dir", "r", "--recipe", "v5"])
+    assert args.obata_tif is None
