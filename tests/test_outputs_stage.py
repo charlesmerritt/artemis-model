@@ -20,8 +20,8 @@ LONG_CN = "1234567890123456789"          # 19 digits: a float64 would round it
 CELL = 30.0
 X0, Y0 = 1_000_020.0, 1_200_000.0        # the grid's origin, a 30 m multiple
 N_CYCLES = 10
-THIN_CUT = "thin_then_cut@+5"            # a 30% thin in 2032, a clearcut in 2042
-CUT = "cut@+0"                           # a clearcut in 2027
+THIN_CUT = "pine_plantation_short_rotation@+5"  # a 30% thin in 2032, a clearcut in 2042
+CUT = "hardwood_clearcut_regen@+0"               # a clearcut in 2027
 STATE_TARGETS = {"Private": 1000.0, "Other public": 500.0}    # ft³ per cycle, every cycle
 
 

@@ -107,13 +107,17 @@ class PrescriptionFamily(StrEnum):
     REGENERATION_HARVEST = "regeneration_harvest"    # any regeneration harvest
 
 
+class PrescriptionWithoutFamily(ValueError):
+    """A prescription that declares no valid ``family``, or is planned but not in the config."""
+
+
 def prescription_families(config: dict) -> dict[str, PrescriptionFamily]:
     """Each prescription's family; a prescription without a valid one is named in the error."""
     families = {}
     for name, spec in config["prescriptions"].items():
         family = spec.get("family")
         if family not in PrescriptionFamily:
-            raise ValueError(f"prescription {name!r} has family {family!r}: declare one of "
+            raise PrescriptionWithoutFamily(f"prescription {name!r} has family {family!r}: declare one of "
                              f"{[f.value for f in PrescriptionFamily]} in management_regimes.yaml")
         families[name] = PrescriptionFamily(family)
     return families
