@@ -7,7 +7,7 @@ Volumes are in million ft³. Cycle 0 is the initial state, so it has no harvest.
 FIA's growing stock is marked at the inventory year (cycle 0): the state rows of the EVALID
 tables of the run's states (`pipeline.canonical_figures.evalid`), never a sum of county rows.
 It is the state's whole forest land, so a run over part of a state starts below it. FVS
-merchantable ft³ and FIA growing stock are different measures (:data:`DEFINITION_GAP`).
+merchantable ft³ and FIA growing stock are different measures (`evalid.DEFINITION_GAP`).
 """
 
 from __future__ import annotations
@@ -42,11 +42,6 @@ def inventory_and_harvest(inputs: FigureInputs) -> pd.DataFrame:
         "fia_se_pct": at_start(fia.se_pct), "fia_eval_grp": at_start(fia.eval_grp)})
 
 
-DEFINITION_GAP = ("The model's inventory is FVS merchantable ft³; FIA growing stock is the "
-                  "bole volume of growing-stock trees ≥ 5 in d.b.h. The two are not the same "
-                  "measure.")
-
-
 def _subtitle(frame: pd.DataFrame) -> str:
     point = frame.dropna(subset=["fia_growing_stock_mcuft"]).iloc[0]
     gap = 100 * (point["inventory_mcuft"] / point["fia_growing_stock_mcuft"] - 1)
@@ -76,7 +71,8 @@ def draw(frame: pd.DataFrame) -> Figure:
     bottom.set_xlabel("year (harvest: cycle start year)")
     fig.suptitle("Standing inventory and harvest over the horizon", x=0.01, ha="left",
                  fontsize=style.TITLE_SIZE)
-    fig.text(0.01, 0.01, DEFINITION_GAP, fontsize=style.TICK_SIZE, color=style.INK_SECONDARY)
+    fig.text(0.01, 0.01, evalid.DEFINITION_GAP, fontsize=style.TICK_SIZE,
+             color=style.INK_SECONDARY)
     fig.tight_layout(rect=(0, 0.04, 1, 0.97))
     return fig
 

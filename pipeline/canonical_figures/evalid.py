@@ -10,25 +10,46 @@ the stage never touches the network. A state in the run without a table fails cl
 FIA's own state rows (:func:`state_total`), never a sum of county rows: county estimates share
 strata, so their sampling errors do not add. States are sampled independently, so a run over
 several states adds their state estimates and their sampling errors in quadrature.
+
+:func:`comparison` sets the plan's per-county figures beside FIA's (J, K). A county with no
+EVALID row (no forest plot: Florida's Broward) has no FIA value, never 0 (:class:`FiaStatus`).
+A state row is added only when the run covers every county of that state's table
+(:class:`StateScope`): five counties against a whole state's estimate is meaningless.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Iterable
+from enum import StrEnum
 from typing import NamedTuple
 
 import pandas as pd
 
 from pipeline import fia_evalid
-from pipeline.canonical_figures import FigureInputs, MissingFigureInput
+from pipeline.canonical_figures import FigureInputs, MissingFigureInput, counties
 
 COMMAND = "uv run python main.py fia-evalid --state {state}"
+DEFINITION_GAP = ("The model's volumes are FVS merchantable ft³; FIA's are the bole volume of "
+                  "growing-stock trees ≥ 5 in d.b.h. The two are not the same measure.")
 DTYPES = {"state_fips": str, "county_fips": str, "eval_grp": str}
 
 
 class MissingEvalidTable(MissingFigureInput):
     """A state in the run has no committed EVALID table."""
+
+
+class StateScope(StrEnum):
+    """Whether a state's FIA state row is compared with the run."""
+    WHOLE_STATE = "whole_state"    # the run covers every county of the state's EVALID table
+    PART_STATE = "part_state"      # it covers some: part of a state against FIA's whole state
+                                   # is meaningless, so the state row is left out
+
+
+class FiaStatus(StrEnum):
+    """Whether FIA has an estimate for a county."""
+    FIA_ESTIMATE = "fia_estimate"
+    NO_FIA_ESTIMATE = "no_fia_estimate"   # no EVALID row (no forest plot): no value, never 0
 
 
 class StateEstimate(NamedTuple):
@@ -75,6 +96,31 @@ def run_evalid(inputs: FigureInputs) -> pd.DataFrame:
     return read_evalid(run_states(inputs.plan))
 
 
+def _county_estimates(evalid: pd.DataFrame,
+                     attributes: Iterable[fia_evalid.Attribute]) -> pd.DataFrame:
+    """FIA's county rows, one per county (current FIPS, Miami-Dade ``12086`` whatever the
+    table keys it): ``county_name``, ``eval_grp`` and, per attribute, ``<value>`` (the
+    estimate) and ``<value>_se_pct``. A county the table has no row for is absent, never 0."""
+    rows = evalid[evalid["geography"] == fia_evalid.Geography.COUNTY.value].assign(
+        county_fips=lambda f: counties.county_fips(f["county_fips"]))
+    frame = rows.groupby("county_fips")[["county_name", "eval_grp"]].first()
+    for attribute in attributes:
+        values = rows[rows["attribute"] == attribute.value].set_index("county_fips")
+        frame[attribute.value] = values["estimate"]
+        frame[f"{attribute.value}_se_pct"] = values["se_pct"]
+    return frame
+
+
+def _state_scopes(evalid: pd.DataFrame, run_counties: Iterable[str]) -> dict[str, StateScope]:
+    """Each state in ``evalid``: whole if ``run_counties`` (current FIPS) take in every county
+    its table has a row for, else part. A county with no row (no forest plot) is not needed."""
+    covered = set(run_counties)
+    rows = evalid[evalid["geography"] == fia_evalid.Geography.COUNTY.value]
+    tabled = counties.county_fips(rows["county_fips"]).groupby(rows["state_fips"]).agg(set)
+    return {state: StateScope.WHOLE_STATE if tabled.get(state, set()) <= covered
+            else StateScope.PART_STATE for state in sorted(set(evalid["state_fips"]))}
+
+
 def state_total(evalid: pd.DataFrame, attribute: fia_evalid.Attribute) -> StateEstimate:
     """FIA's estimate of ``attribute`` over the states in ``evalid``, from their state rows."""
     rows = evalid[(evalid["geography"] == fia_evalid.Geography.STATE.value)
@@ -87,3 +133,66 @@ def state_total(evalid: pd.DataFrame, attribute: fia_evalid.Attribute) -> StateE
     se = math.sqrt(float(((rows["estimate"] * rows["se_pct"] / 100) ** 2).sum()))
     return StateEstimate(estimate, se, 100 * se / estimate if estimate else math.nan,
                          ";".join(sorted(set(rows["eval_grp"]))))
+
+
+CUFT_PER_MCUFT = 1e6
+COLUMN = {   # attribute -> its CSV columns' name, unit and the scale from FIA's unit to it
+    fia_evalid.Attribute.FOREST_AREA: ("fia_forest_area", "acres", 1.0),
+    fia_evalid.Attribute.GROWING_STOCK: ("fia_growing_stock", "mcuft", CUFT_PER_MCUFT),
+    fia_evalid.Attribute.NET_GROWTH: ("fia_net_growth", "mcuft_per_yr", CUFT_PER_MCUFT),
+    fia_evalid.Attribute.REMOVALS: ("fia_removals", "mcuft_per_yr", CUFT_PER_MCUFT),
+    fia_evalid.Attribute.HARVEST_REMOVALS: ("fia_harvest_removals", "mcuft_per_yr",
+                                            CUFT_PER_MCUFT)}
+
+
+def comparison(model: pd.DataFrame, evalid: pd.DataFrame,
+               attributes: Iterable[fia_evalid.Attribute]) -> pd.DataFrame:
+    """``model`` (one row per run county, indexed by current ``county_fips``, additive
+    columns) beside FIA's estimates of ``attributes``, then a row per state the run covers
+    whole (:class:`StateScope`): its counties' model sums against FIA's own state row.
+
+    Columns: ``geography``, ``state_fips``, ``county_fips``, ``county`` (FIA's name),
+    ``state_scope``, ``fia_status``, ``model``'s, then per attribute ``<name>_<unit>``,
+    ``<name>_se_<unit>`` and ``<name>_se_pct`` (:data:`COLUMN`), and ``fia_eval_grp``.
+    """
+    attributes = tuple(attributes)
+    fia = _county_estimates(evalid, attributes).reindex(model.index)
+    has_row = fia["eval_grp"].notna()
+    frame = pd.DataFrame({
+        "geography": fia_evalid.Geography.COUNTY.value, "state_fips": model.index.str[:2],
+        "county_fips": model.index, "county": fia["county_name"],
+        "fia_status": has_row.map({True: FiaStatus.FIA_ESTIMATE.value,
+                                   False: FiaStatus.NO_FIA_ESTIMATE.value}),
+        **model,
+        **_fia_columns({a: (fia[a.value], fia[f"{a.value}_se_pct"]) for a in attributes}),
+        "fia_eval_grp": fia["eval_grp"]}).reset_index(drop=True)
+    scopes = _state_scopes(evalid, frame["county_fips"])
+    frame.insert(4, "state_scope", frame["state_fips"].map(lambda s: scopes[s].value))
+    states = [_state_row(frame[frame["state_fips"] == state], model.columns,
+                         evalid[evalid["state_fips"] == state], attributes)
+              for state, scope in scopes.items() if scope is StateScope.WHOLE_STATE]
+    return pd.concat([frame, *states], ignore_index=True)
+
+
+def _fia_columns(values: dict) -> dict[str, object]:
+    """Per attribute: (estimate, SE %) in FIA's units -> the CSV's columns, in its units."""
+    columns = {}
+    for attribute, (estimate, se_pct) in values.items():
+        name, unit, scale = COLUMN[attribute]
+        columns[f"{name}_{unit}"] = estimate / scale
+        columns[f"{name}_se_{unit}"] = estimate * se_pct / 100 / scale
+        columns[f"{name}_se_pct"] = se_pct
+    return columns
+
+
+def _state_row(counties_: pd.DataFrame, model_columns, evalid: pd.DataFrame,
+               attributes: tuple) -> pd.DataFrame:
+    """One state's row: its counties' model sums against FIA's state row."""
+    fia = {a: state_total(evalid, a) for a in attributes}
+    state = counties_["state_fips"].iloc[0]
+    return pd.DataFrame([{
+        "geography": fia_evalid.Geography.STATE.value, "state_fips": state,
+        "state_scope": StateScope.WHOLE_STATE.value, "fia_status": FiaStatus.FIA_ESTIMATE.value,
+        **counties_[list(model_columns)].sum(),
+        **_fia_columns({a: (e.estimate, e.se_pct) for a, e in fia.items()}),
+        "fia_eval_grp": ";".join(sorted({e.eval_grp for e in fia.values()}))}])
