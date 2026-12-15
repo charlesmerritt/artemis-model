@@ -22,6 +22,7 @@ X0, Y0 = 1_000_020.0, 1_200_000.0        # the grid's origin, a 30 m multiple
 N_CYCLES = 10
 THIN_CUT = "thin_then_cut@+5"            # a 30% thin in 2032, a clearcut in 2042
 CUT = "cut@+0"                           # a clearcut in 2027
+STATE_TARGETS = {"Private": 1000.0, "Other public": 500.0}    # ft³ per cycle, every cycle
 
 
 def _keyfile(plt: str, entries: list[tl.Entry]) -> str:
@@ -91,6 +92,25 @@ def _units_layer() -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(rows, crs=project_crs())
 
 
+def _deviation() -> pd.DataFrame:
+    """A merged deviation file (`schedule_partition.merge`): county, survey-unit and state rows.
+
+    Only the state-owner-group rows are the owner groups' TPO targets; the other levels carry
+    decoy targets that a figure reading the wrong level would pick up.
+    """
+    rows = []
+    for c in range(1, N_CYCLES + 1):
+        rows.append({"level": "county", "county_fips": "12003", "cycle": c, "target_cuft": 9999.0})
+        for group, target in STATE_TARGETS.items():
+            rows.append({"level": "survey_unit_owner_group", "survey_unit": "1",
+                         "owner_group": group, "cycle": c, "target_cuft": 777.0})
+            rows.append({"level": "state_owner_group", "owner_group": group, "cycle": c,
+                         "target_cuft": target})
+    dev = pd.DataFrame(rows)
+    dev["calendar_year"] = 2022 + 5 * dev["cycle"]
+    return dev
+
+
 def _write_grid(path, x0=X0 - 300, y0=Y0 + 300) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(path, "w", driver="GTiff", height=40, width=60, count=1, dtype="int32",
@@ -116,6 +136,7 @@ def run_dir(tmp_path):
         (d / "keyfiles" / f"{h}.key").write_text(_keyfile(plt, entries))
     _units_layer().to_file(d / os_.UNITS_GPKG, layer=os_.UNITS_LAYER, driver="GPKG")
     _write_grid(d / "leto" / "12003" / "parent_stands.tif")
+    _deviation().to_csv(d / run.DEVIATION, index=False)
     return d
 
 
@@ -435,3 +456,114 @@ def test_owner_targets_read_the_state_rows_of_a_merged_deviation_file(tmp_path):
         tmp_path / run.DEVIATION, index=False)
     out = os_.owner_targets(tmp_path)
     assert out.to_dict("records") == [{"owner_group": "Private", "cycle": 1, "target_cuft": 7.0}]
+
+
+# ── the canonical figures ──────────────────────────────────────────────────────────────
+
+PLAN_VS_TARGET = "c_plan_vs_target"
+
+
+def _figure_csv(d, stem: str) -> pd.DataFrame:
+    return pd.read_csv(d / os_.FIGURES_DIR / f"{stem}.csv")
+
+
+def _canonical(d, **kwargs):
+    return os_.run_outputs(d, rasters=os_.RasterSet.VEGETATION, qa=os_.QaLevel.NONE,
+                           figures=os_.FigureSet.CANONICAL, **kwargs)
+
+
+def test_figure_c_gives_planned_harvest_and_target_per_year_by_owner_group_and_in_total(run_dir):
+    _canonical(run_dir)
+
+    c = _figure_csv(run_dir, PLAN_VS_TARGET).set_index(["owner_group", "cycle"])
+    # Private: 3 ac of h-thin remove 50 ft³/ac in cycle 2, 400 in cycle 4; a 5-year cycle.
+    assert c.loc[("Private", 2), "harvest_mcuft_per_yr"] == pytest.approx(150 / 5 / 1e6)
+    assert c.loc[("Private", 4), "harvest_mcuft_per_yr"] == pytest.approx(1200 / 5 / 1e6)
+    assert c.loc[("Private", 3), "harvest_mcuft_per_yr"] == 0.0
+    assert c.loc[("Other public", 1), "harvest_mcuft_per_yr"] == pytest.approx(900 / 5 / 1e6)
+    assert c.loc[("Private", 1), "target_mcuft_per_yr"] == pytest.approx(1000 / 5 / 1e6)
+    assert c.loc[("Other public", 7), "target_mcuft_per_yr"] == pytest.approx(500 / 5 / 1e6)
+    assert c.loc[("Run total", 1), "harvest_mcuft_per_yr"] == pytest.approx(900 / 5 / 1e6)
+    assert c.loc[("Run total", 4), "harvest_mcuft_per_yr"] == pytest.approx(1200 / 5 / 1e6)
+    assert c.loc[("Run total", 9), "target_mcuft_per_yr"] == pytest.approx(1500 / 5 / 1e6)
+    assert c.loc[("Private", 4), "calendar_year"] == 2042
+    assert len(c) == 3 * N_CYCLES
+
+
+def test_figure_c_takes_the_cycle_length_from_the_projection_config(run_dir, monkeypatch):
+    monkeypatch.setattr(os_, "cycle_years", lambda: 10)
+
+    _canonical(run_dir)
+
+    c = _figure_csv(run_dir, PLAN_VS_TARGET).set_index(["owner_group", "cycle"])
+    assert c.loc[("Private", 4), "harvest_mcuft_per_yr"] == pytest.approx(1200 / 10 / 1e6)
+    assert c.loc[("Private", 4), "target_mcuft_per_yr"] == pytest.approx(1000 / 10 / 1e6)
+
+
+def test_figure_c_horizon_totals_per_owner_group_equal_the_plans(run_dir):
+    _canonical(run_dir)
+
+    c = _figure_csv(run_dir, PLAN_VS_TARGET)
+    horizon = c.groupby("owner_group")["harvest_mcuft_per_yr"].sum() * 5 * 1e6
+    assert horizon.to_dict() == pytest.approx({"Private": 1350.0, "Other public": 900.0,
+                                               "Run total": 2250.0})
+
+
+def test_the_contact_sheet_lists_every_figure_and_each_png_has_its_csv(run_dir):
+    _canonical(run_dir)
+
+    folder = run_dir / os_.FIGURES_DIR
+    pngs = {p.stem for p in folder.glob("*.png")}
+    assert PLAN_VS_TARGET in pngs
+    assert {p.stem for p in folder.glob("*.csv")} == pngs
+    page = (folder / "index.html").read_text()
+    for stem in pngs:
+        assert f'src="{stem}.png"' in page and f'href="{stem}.csv"' in page
+    assert "http" not in page                                  # opens offline
+
+
+def test_no_figures_writes_no_figures_folder(run_dir):
+    os_.run_outputs(run_dir, rasters=os_.RasterSet.VEGETATION, qa=os_.QaLevel.NONE,
+                    figures=os_.FigureSet.NONE)
+
+    assert (run_dir / os_.TABLE).exists() and not (run_dir / os_.FIGURES_DIR).exists()
+
+
+@pytest.mark.parametrize("rasters", [os_.RasterSet.NONE, os_.RasterSet.ACTIVITY])
+def test_canonical_figures_without_vegetation_rasters_fail_before_any_work(run_dir, rasters):
+    os_.run_outputs(run_dir, rasters=os_.RasterSet.NONE, qa=os_.QaLevel.NONE)
+    good = (run_dir / os_.TABLE).read_bytes()
+
+    with pytest.raises(os_.FiguresNeedVegetation, match="vegetation"):
+        os_.run_outputs(run_dir, rasters=rasters, qa=os_.QaLevel.NONE,
+                        figures=os_.FigureSet.CANONICAL)
+
+    assert (run_dir / os_.TABLE).read_bytes() == good          # untouched, not set aside
+    assert not (run_dir / os_.PREVIOUS_OUT_DIR).exists()
+
+
+def test_the_record_names_the_figure_set(run_dir):
+    _canonical(run_dir)
+
+    assert json.loads((run_dir / os_.RECORD).read_text())["figures"] == "canonical"
+
+
+def test_a_failed_figures_run_keeps_the_last_good_outputs_aside(run_dir):
+    _canonical(run_dir)
+    good = (run_dir / os_.FIGURES_DIR / f"{PLAN_VS_TARGET}.csv").read_bytes()
+    (run_dir / run.DEVIATION).unlink()
+
+    with pytest.raises(FileNotFoundError, match="deviation_by_cycle.csv"):
+        _canonical(run_dir)
+
+    assert not (run_dir / os_.OUT_DIR).exists()
+    kept = run_dir / os_.PREVIOUS_OUT_DIR / os_.FIGURES_DIR.relative_to(os_.OUT_DIR)
+    assert (kept / f"{PLAN_VS_TARGET}.csv").read_bytes() == good
+
+
+def test_main_outputs_writes_the_canonical_figures(run_dir):
+    run.main(["outputs", str(run_dir), "--rasters", "vegetation", "--qa", "none",
+              "--figures", "canonical"])
+
+    assert (run_dir / os_.FIGURES_DIR / "index.html").exists()
+    assert json.loads((run_dir / os_.RECORD).read_text())["figures"] == "canonical"

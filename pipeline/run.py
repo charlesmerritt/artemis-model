@@ -10,6 +10,7 @@ The ARTEMIS runner: a run directory's stands, through the trajectory library, to
     uv run python -m pipeline.run schedule-merge <run_dir> --targets <csv>
     uv run python -m pipeline.run outputs  <run_dir> [--rasters all|activity|vegetation|none]
                                                      [--qa full|tables|none] [--grid <raster>]
+                                                     [--figures canonical|none]
 
 A run directory holds one landscape. Upstream stages write its inputs:
 
@@ -268,7 +269,7 @@ def main(argv: list[str] | None = None) -> None:
 
     out = stages.add_parser("outputs", help="the plan's trajectory table, per-timestep maps and QA")
     out.add_argument("run_dir", type=Path)
-    from pipeline.outputs_stage import QaLevel, RasterSet
+    from pipeline.outputs_stage import FigureSet, QaLevel, RasterSet
     out.add_argument("--rasters", default=RasterSet.ALL.value, choices=[r.value for r in RasterSet],
                      help="which per-timestep COGs to write (default: all)")
     out.add_argument("--qa", default=QaLevel.FULL.value, choices=[q.value for q in QaLevel],
@@ -277,6 +278,10 @@ def main(argv: list[str] | None = None) -> None:
     out.add_argument("--grid", type=Path, default=None,
                      help="a raster whose cell size and alignment the maps take; default: the "
                           "leto stage's parent_stands.tif, else the TreeMap snap grid")
+    out.add_argument("--figures", default=FigureSet.NONE.value, choices=[f.value for f in FigureSet],
+                     help="outputs/figures/: the canonical presentation figures, each a PNG and "
+                          "its CSV, with index.html; canonical needs --rasters all or "
+                          "vegetation (default: none)")
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -287,7 +292,8 @@ def main(argv: list[str] | None = None) -> None:
     elif args.stage == "outputs":
         from pipeline import outputs_stage as stage
         stage.run_outputs(args.run_dir, rasters=stage.RasterSet(args.rasters),
-                          qa=stage.QaLevel(args.qa), grid=args.grid)
+                          qa=stage.QaLevel(args.qa), grid=args.grid,
+                          figures=stage.FigureSet(args.figures))
     elif args.stage == "schedule-merge":
         from pipeline import schedule_partition as sp
         from pipeline.s3_management.tpo_nrum import Period
