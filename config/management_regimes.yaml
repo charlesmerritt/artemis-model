@@ -72,6 +72,13 @@ overrides:
 # The prescription library
 # ---------------------------------------------------------------------------------------
 # `template`   — the builder in pipeline/s4_fvs/regime_templates.py that renders it.
+# `family`     — required: what kind of management the prescription is, for figure G.
+#                  no_management        : no harvest entry.
+#                  commercial_thin      : commercial thins and no regeneration harvest
+#                                         (selection prescriptions included).
+#                  regeneration_harvest : takes any regeneration harvest (a clearcut).
+#                Riparian and other grow-only units count as no_management whatever their
+#                prescription. Checked when the config is loaded.
 # `schedule`   — how entry years are chosen:
 #                  age_based    : entry at (target_age - stand_age), snapped up to the next
 #                                 cycle boundary, floored at one cycle out. Preferred: a
@@ -97,6 +104,7 @@ prescriptions:
   no_management:
     label: "Grow only — no entry"
     template: no_management
+    family: no_management
     forest_types: [any]
     schedule:
       mode: none
@@ -112,6 +120,7 @@ prescriptions:
   pine_plantation_short_rotation:
     label: "Industrial pine plantation — pulpwood rotation"
     template: plantation_rotation
+    family: regeneration_harvest
     forest_types: [pine]
     schedule:
       mode: age_based
@@ -136,6 +145,7 @@ prescriptions:
   pine_plantation_long_rotation:
     label: "Pine plantation — sawtimber rotation"
     template: plantation_rotation
+    family: regeneration_harvest
     forest_types: [pine]
     schedule:
       mode: age_based
@@ -160,6 +170,7 @@ prescriptions:
   hardwood_clearcut_regen:
     label: "Hardwood / mixed clearcut with natural regeneration"
     template: clearcut
+    family: regeneration_harvest
     # Also covers `other` — the oak/pine group and stands whose type is unknown. A
     # stand-replacing harvest regenerating naturally is the type-agnostic option; planting
     # pine on a stand that may not be pine is the guess the forest-type filter exists to
@@ -184,6 +195,7 @@ prescriptions:
   natural_short_rotation:
     label: "Short clearcut rotation with natural regeneration — any forest type"
     template: clearcut
+    family: regeneration_harvest
     # The short stand-replacing rotation for stands that are not offered a planted-pine
     # rotation (hardwood and `other`), and a natural-regeneration alternative for pine.
     # Same type-agnostic logic as `hardwood_clearcut_regen`, on a pulpwood-length rotation.
@@ -207,6 +219,7 @@ prescriptions:
   family_light_thin:
     label: "Family forest — single light thin from below"
     template: thin_from_below
+    family: commercial_thin
     forest_types: [any]
     schedule:
       mode: offset_based
@@ -227,6 +240,7 @@ prescriptions:
   family_uneven_aged_selection:
     label: "Family / small private — periodic selection"
     template: selection_harvest
+    family: commercial_thin
     forest_types: [any]
     schedule:
       mode: offset_based
@@ -247,6 +261,7 @@ prescriptions:
   public_selection_light:
     label: "Public — conservative periodic selection"
     template: selection_harvest
+    family: commercial_thin
     forest_types: [any]
     schedule:
       mode: offset_based
@@ -267,6 +282,7 @@ prescriptions:
   public_thin_restore:
     label: "Public — repeated restoration thinning from below"
     template: thin_from_below_repeated
+    family: commercial_thin
     forest_types: [any]
     schedule:
       mode: offset_based
