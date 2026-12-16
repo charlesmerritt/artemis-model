@@ -31,6 +31,8 @@ SEQUENTIAL = LinearSegmentedColormap.from_list(                    # volume: one
     "volume", ["#e3f3e5", "#a6d9ad", "#5bb86a", "#008a17", "#00611a", "#003d10"])
 DIVERGING = LinearSegmentedColormap.from_list(                     # below / above, grey at 0
     "deviation", ["#1757ac", "#6aabf1", NEUTRAL, "#f08a8a", "#dc3c3d"])
+OWNER_CLASS_GROUP = ("#257de0", "#6a4ce2", "#00b894", "#a6a6a6")   # family, corporate, public,
+                                                                  # other: ownership.OwnerClassGroup
 FAMILY = ("#a6a6a6", "#5bb86a", "#00611a")  # prescription families: none, thin, regeneration
 
 FONT = "DejaVu Sans"                    # ships with matplotlib: the same glyphs everywhere

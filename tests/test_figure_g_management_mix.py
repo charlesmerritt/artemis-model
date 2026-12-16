@@ -1,4 +1,5 @@
-"""Figure G: acres by owner group and prescription family, and the family on each prescription."""
+"""Figure G: acres by owner class group and prescription family, and the family on each
+prescription."""
 
 import pandas as pd
 import pytest
@@ -74,25 +75,27 @@ def _relabel(d, old: str, new: str) -> None:
 
 def _mix(d) -> pd.DataFrame:
     _canonical(d)
-    return _figure_csv(d, MANAGEMENT_MIX).set_index(["owner_group", "family"])["acres"]
+    return _figure_csv(d, MANAGEMENT_MIX).set_index(["owner_class_group", "family"])["acres"]
 
 
-def test_figure_g_gives_acres_per_owner_group_and_family(scheduled):
+def test_figure_g_gives_acres_per_owner_class_group_and_family(scheduled):
+    # the fixture's units: corporate (TPO Private) and state (TPO Other public)
     _relabel(scheduled, CUT, "public_selection_light@+0")
 
     g = _mix(scheduled)
 
     assert g.to_dict() == {
-        ("Private", "no_management"): 0.0, ("Private", "commercial_thin"): 0.0,
-        ("Private", "regeneration_harvest"): 3.0,
-        ("Other public", "no_management"): 0.5, ("Other public", "commercial_thin"): 3.0,
-        ("Other public", "regeneration_harvest"): 0.0}
+        ("Corporate", "no_management"): 0.0, ("Corporate", "commercial_thin"): 0.0,
+        ("Corporate", "regeneration_harvest"): 3.0,
+        ("Public", "no_management"): 0.5, ("Public", "commercial_thin"): 3.0,
+        ("Public", "regeneration_harvest"): 0.0}
 
 
-def test_figure_g_acres_sum_to_the_plans_acres_per_owner_group(scheduled):
+def test_figure_g_acres_sum_to_the_plans_acres_per_owner_class_group(scheduled):
     g = _mix(scheduled)
 
-    assert g.groupby(level="owner_group").sum().to_dict() == {"Private": 3.0, "Other public": 3.5}
+    assert g.groupby(level="owner_class_group").sum().to_dict() == {"Corporate": 3.0,
+                                                                     "Public": 3.5}
 
 
 def test_figure_g_counts_a_riparian_unit_as_no_management_whatever_its_prescription(scheduled):
@@ -100,8 +103,8 @@ def test_figure_g_counts_a_riparian_unit_as_no_management_whatever_its_prescript
 
     g = _mix(scheduled)
 
-    assert g[("Other public", "no_management")] == 0.5
-    assert g[("Other public", "commercial_thin")] == 0.0
+    assert g[("Public", "no_management")] == 0.5
+    assert g[("Public", "commercial_thin")] == 0.0
 
 
 def test_a_planned_prescription_without_a_family_stops_the_figures_naming_it(scheduled):

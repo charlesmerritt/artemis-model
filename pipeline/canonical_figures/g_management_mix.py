@@ -1,10 +1,11 @@
-"""Figure G: planned acres by owner group and prescription family.
+"""Figure G: planned acres by owner class group and prescription family.
 
 Each planned unit's ``base_prescription`` takes the ``family`` the regime config declares
 for it (`regime_assignment.prescription_families`); a grow-only unit (riparian or
 non-timberland) is ``no_management`` whatever its prescription. A planned prescription that
-the config does not list stops the figures, naming it. Every owner group gets a row per
-family, zero included, so the acres sum to the plan's acres per owner group.
+the config does not list stops the figures, naming it. Owners are the ownership layer's owner
+classes, grouped (`ownership`): family, corporate, public and other. Every group gets a row
+per family, zero included, so the acres sum to the plan's acres per group.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import pandas as pd
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter
 
-from pipeline.canonical_figures import CanonicalFigure, FigureInputs, style
+from pipeline.canonical_figures import CanonicalFigure, FigureInputs, ownership, style
 from pipeline.s3_management.regime_assignment import (
     CONFIG_PATH, GROW_ONLY_UNIT_CLASSES, PrescriptionFamily, PrescriptionWithoutFamily,
     load_regimes_config, prescription_families,
@@ -24,6 +25,7 @@ LABELS = {PrescriptionFamily.NO_MANAGEMENT: "No management",
           PrescriptionFamily.REGENERATION_HARVEST: "Regeneration harvest"}
 COLORS = dict(zip(PrescriptionFamily, style.FAMILY, strict=True))
 LABEL_MIN_SHARE = 6.0                   # % of a bar below which a segment is left unlabelled
+LABEL_MIN_WIDTH = 0.05                  # ... and its width below this share of the longest bar
 
 
 def unit_families(plan: pd.DataFrame) -> pd.Series:
@@ -39,14 +41,15 @@ def unit_families(plan: pd.DataFrame) -> pd.Series:
 
 
 def management_mix(inputs: FigureInputs) -> pd.DataFrame:
-    """Per owner group and family: planned acres and their share of the owner group's."""
+    """Per owner class group and family: planned acres and their share of the group's."""
     plan = inputs.plan
-    acres = plan.groupby([plan["owner_group"], unit_families(plan).rename("family")])["acres"].sum()
+    groups = ownership.owner_class_groups(plan).rename("owner_class_group")
+    acres = plan.groupby([groups, unit_families(plan).rename("family")])["acres"].sum()
     every = pd.MultiIndex.from_product(
-        [list(style.owner_group_colors(plan["owner_group"])), [f.value for f in PrescriptionFamily]],
-        names=["owner_group", "family"])
+        [ownership.present_in_order(groups), [f.value for f in PrescriptionFamily]],
+        names=["owner_class_group", "family"])
     out = acres.reindex(every, fill_value=0.0).astype(float).reset_index()
-    group_acres = out.groupby("owner_group")["acres"].transform("sum")
+    group_acres = out.groupby("owner_class_group")["acres"].transform("sum")
     out["share_pct"] = 100 * out["acres"] / group_acres.where(group_acres > 0)
     return out
 
@@ -54,7 +57,7 @@ def management_mix(inputs: FigureInputs) -> pd.DataFrame:
 def _acres(value: float, _pos=None) -> str:
     for scale, suffix in ((1e6, "M"), (1e3, "k")):
         if abs(value) >= scale:
-            return f"{value / scale:g}{suffix}"
+            return f"{value / scale:.3g}{suffix}"
     return f"{value:g}"
 
 
@@ -67,15 +70,17 @@ def _subtitle(frame: pd.DataFrame) -> str:
 
 
 def draw(frame: pd.DataFrame) -> Figure:
-    groups = list(dict.fromkeys(frame["owner_group"]))[::-1]          # first group on top
+    groups = list(dict.fromkeys(frame["owner_class_group"]))[::-1]          # first group on top
     fig = Figure(figsize=(style.WIDTH, 1.2 + 0.7 * len(groups)))
     ax = fig.subplots()
     left = pd.Series(0.0, index=groups)
+    min_acres = LABEL_MIN_WIDTH * frame.groupby("owner_class_group")["acres"].sum().max()
     for family in PrescriptionFamily:
-        rows = frame[frame["family"] == family.value].set_index("owner_group").reindex(groups)
+        rows = frame[frame["family"] == family.value].set_index("owner_class_group").reindex(groups)
         bars = ax.barh(groups, rows["acres"], left=left, color=COLORS[family], height=0.6,
                        label=LABELS[family])
-        labels = [f"{s:.0f}%" if s >= LABEL_MIN_SHARE else "" for s in rows["share_pct"].fillna(0)]
+        labels = [f"{s:.0f}%" if s >= LABEL_MIN_SHARE and a >= min_acres else ""
+                  for s, a in zip(rows["share_pct"].fillna(0), rows["acres"], strict=True)]
         ax.bar_label(bars, labels=labels, label_type="center", fontsize=style.TICK_SIZE,
                      color=style.SURFACE if family is PrescriptionFamily.REGENERATION_HARVEST
                      else style.INK)
@@ -85,7 +90,7 @@ def draw(frame: pd.DataFrame) -> Figure:
     ax.grid(axis="y", visible=False)
     ax.grid(axis="x", visible=True)
     ax.set_title(_subtitle(frame), fontsize=style.SUBTITLE_SIZE, color=style.INK_SECONDARY)
-    fig.suptitle("Planned acres by owner group and prescription family", x=0.01, ha="left",
+    fig.suptitle("Planned acres by owner class and prescription family", x=0.01, ha="left",
                  fontsize=style.TITLE_SIZE)
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.25 - 0.1 / len(groups)), ncols=3)
     fig.tight_layout()
@@ -94,6 +99,6 @@ def draw(frame: pd.DataFrame) -> Figure:
 
 FIGURE = CanonicalFigure(
     "g_management_mix",
-    "Planned acres by owner group and prescription family (no management, commercial thin, "
-    "regeneration harvest); riparian units count as no management.",
+    "Planned acres by owner class group and prescription family (no management, commercial "
+    f"thin, regeneration harvest); riparian units count as no management. {ownership.CAPTION}.",
     management_mix, draw)
