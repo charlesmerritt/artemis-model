@@ -7,9 +7,11 @@ nodata: it is left out of every statistic and drawn as the background, apart fro
 (a clearcut), which is the scale's lightest green.
 
 The CSV gives, per stage year, the mapped volume's mean, minimum, percentiles and maximum and
-its forested acres (the mapped cells' area), all at the map's resolution, and the one colour
-scale every panel shares: 0 to the 99th percentile of the pooled stage years' cells. The maps
-themselves travel to ``draw`` in the frame's ``attrs``, not the CSV.
+its forested acres (the mapped cells' area), all over the COG's full grid, read block by block:
+never at the map's resolution, because the COGs' overviews are averaged and an overview cell is
+valid wherever any cell under it is, which inflates the area. It also gives the one colour
+scale every panel shares: 0 to the 99th percentile of the pooled stage years' cells. The
+maps themselves travel to ``draw`` in the frame's ``attrs``, not the CSV.
 """
 
 from __future__ import annotations
@@ -34,9 +36,8 @@ SCALE_PERCENTILE = 99               # the shared scale's cap, over the pooled st
 MAPS, EXTENT = "maps", "extent"     # the frame's attrs: {year: masked array}, (l, r, b, t)
 
 
-def _read(path) -> tuple[np.ma.MaskedArray, float, tuple[float, float, float, float]]:
-    """``path``'s volume band, decimated to at most :data:`MAP_PIXELS` a side; its cells' acres;
-    its extent."""
+def _read(path) -> tuple[np.ma.MaskedArray, tuple[float, float, float, float]]:
+    """``path``'s volume band, decimated to at most :data:`MAP_PIXELS` a side, and its extent."""
     if not path.exists():
         raise MissingFigureInput(f"figure A needs the vegetation COG {path}")
     with rasterio.open(path) as src:
@@ -44,10 +45,19 @@ def _read(path) -> tuple[np.ma.MaskedArray, float, tuple[float, float, float, fl
         shape = (math.ceil(src.height / factor), math.ceil(src.width / factor))
         values = src.read(src.descriptions.index(MEASURE) + 1, out_shape=shape, masked=True,
                           resampling=Resampling.nearest)
-        cell_m2 = (src.bounds.right - src.bounds.left) * (src.bounds.top - src.bounds.bottom) \
-            / (shape[0] * shape[1])
         left, bottom, right, top = src.bounds
-    return values, cell_m2 / SQUARE_METERS_PER_ACRE, (left, right, bottom, top)
+    return values, (left, right, bottom, top)
+
+
+def _full_grid(path) -> tuple[np.ndarray, float]:
+    """Every mapped cell's volume in ``path`` at full resolution, read block by block, and a
+    cell's acres."""
+    with rasterio.open(path) as src:
+        band = src.descriptions.index(MEASURE) + 1
+        cells = [src.read(band, window=window, masked=True).compressed()
+                 for _, window in src.block_windows(band)]
+        cell_acres = abs(src.res[0] * src.res[1]) / SQUARE_METERS_PER_ACRE
+    return np.concatenate(cells), cell_acres
 
 
 def _summary(year: int, values: np.ndarray, cell_acres: float) -> dict:
@@ -59,12 +69,14 @@ def _summary(year: int, values: np.ndarray, cell_acres: float) -> dict:
 
 def standing_volume(inputs: FigureInputs) -> pd.DataFrame:
     """Per stage year: the mapped volume's statistics and the shared scale, ft³/ac."""
-    maps, rows, extent = {}, [], None
+    maps, cells, rows, extent = {}, [], [], None
     for year in inputs.stage_years:
         path = inputs.run_dir / outputs_stage.VEGETATION_DIR / f"vegetation_{year}.tif"
-        maps[year], cell_acres, extent = _read(path)
-        rows.append(_summary(year, maps[year].compressed(), cell_acres))
-    pooled = np.concatenate([m.compressed() for m in maps.values()])
+        maps[year], extent = _read(path)
+        values, cell_acres = _full_grid(path)
+        rows.append(_summary(year, values, cell_acres))
+        cells.append(values)
+    pooled = np.concatenate(cells)
     frame = pd.DataFrame(rows).assign(scale_min_cuft_per_ac=0.0,
                                       scale_max_cuft_per_ac=np.percentile(pooled, SCALE_PERCENTILE))
     frame.attrs[MAPS], frame.attrs[EXTENT] = maps, extent

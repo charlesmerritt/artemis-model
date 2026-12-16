@@ -67,6 +67,19 @@ def test_figure_a_summarises_each_years_cog_with_masked_cells_excluded(run_dir):
     assert a["forested_acres"].tolist() == pytest.approx([MAPPED_CELLS * CELL_ACRES] * 3)
 
 
+def test_figure_a_statistics_count_every_cell_however_coarse_the_map(run_dir, monkeypatch):
+    # A statewide COG is read for the map at overview resolution, where an averaged overview
+    # cell is valid if any cell under it is: the statistics must come from the full grid.
+    from pipeline.canonical_figures import a_standing_volume
+    monkeypatch.setattr(a_standing_volume, "MAP_PIXELS", 2)
+    _canonical(run_dir)
+
+    a = _figure_a(run_dir)
+    assert a["forested_acres"].tolist() == pytest.approx([MAPPED_CELLS * CELL_ACRES] * 3)
+    assert a.loc[2022, "mean_cuft_per_ac"] == pytest.approx(28000 / 16)
+    assert a.loc[2047, "min_cuft_per_ac"] == 0.0
+
+
 def test_figure_a_panels_share_one_colour_scale_over_the_pooled_years(run_dir):
     _canonical(run_dir)
 
