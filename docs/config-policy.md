@@ -182,8 +182,8 @@ and for riparian units it is the only one.
 | `unknown` | light thin |
 
 Every class may take every cutting prescription its forest type admits (hardwood/`other`
-never a planted-pine rotation), plus `no_management`. Until 2026-10-08 each class had 2–3
-options; see `experiments/2026-10-08_permissive-menus/` for why that changed.
+never a planted-pine rotation), plus `no_management`. Each class had 2–3 options until
+2026-10-08: `experiments/2026-10-08_permissive-menus/` (tag `archive/fl5-leto-stands`) says why.
 
 ### Deliberate changes from the previous behaviour
 

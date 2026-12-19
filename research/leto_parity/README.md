@@ -59,7 +59,7 @@ It needs `ME_5_Co_Dissolve`, the ME/MA/NH/NY FIA TREE and COND CSVs, and NHDPlus
 - **#6–7:** `pipeline/leto_riparian.py` does the vector split with geodesic acres, under the Florida first-pass flowline, waterbody and area rules.
 - **#8–9:** `pipeline/leto_donors.py` provides parent-segment weights and keeps the largest donor. Both production filters (`leto_initial_state`, `build_fvs_inputs`) now use it.
 
-`experiments/2026-10-05_fl5-harvest-deck` runs this path end to end on FL5:
+`experiments/2026-10-05_fl5-harvest-deck` (tag `archive/fl5-leto-stands`) runs this path end to end on FL5:
 
 - 69,398 parent stands, 106,935 management units, 25,440 riparian units (36.1k ac).
 - Acreage conserved to 0.1 ac.

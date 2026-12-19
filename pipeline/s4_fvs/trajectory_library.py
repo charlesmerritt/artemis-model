@@ -10,7 +10,7 @@ each run's per-cycle state and removed volume to ``fvs_cycles.csv.gz``. That tab
 library frame are what `pipeline.s3_management.annealer.Landscape` reads.
 
 Promoted from `experiments/2026-10-08_permissive-menus` (`menus.py`, `01_fvs_library.py`,
-`fvs_runner.py`) and two helpers of `weekly-artifact/2026-09-14/make_timing_library.py`
+`fvs_runner.py`; tag `archive/fl5-leto-stands`) and two helpers of `weekly-artifact/2026-09-14/make_timing_library.py`
 (`stand_sdi_tables`, `merge_harvest_year_rows`). :data:`OPEN_LIBRARY` is that sweep's
 `repeat_offsets_25` variant, the one the FL5 deck (`deck/fl5-open-menus`) and the 2026-10-19
 LETO-stand schedule ran. The sweep's pre-2026-10-08 baseline library stays with the experiment.
