@@ -7,10 +7,12 @@ statewide. Deck: ``docs/improved-rasters-fl/presentation.html``.
 
 Per county:
 
-1. **Grid.** The county's bounding box on TreeMap 2022's own 30 m EPSG:5070 grid, padded
-   by ``PAD_PX``. The padding lets a patch that crosses the county line keep its full
-   area for the minimum-patch-area test and its full ring for the donor search. Outputs
-   are cropped back to the unpadded box and masked to the county.
+1. **Grid.** The county's bounding box on TreeMap 2022's own 30 m grid, padded by
+   ``PAD_PX``. The pad doubles until no candidate patch touching the county comes within
+   the widest donor ring of the grid's edge (:func:`reaches_pad_edge`), so a patch that
+   crosses the county line keeps its full area for the minimum-patch-area test and its
+   full ring for the donor search, and every county it touches decides it the same way.
+   Outputs are cropped back to the unpadded box and masked to the county.
 2. **Holes.** Land (LANDFIRE EVT 2022 is not water) where TreeMap has no plot.
 3. **Methods.** Each method in :mod:`add_back_methods` proposes hole pixels. Bookends
    (LANDFIRE 2016/2024 strata plus the AlphaEarth gate) always runs. Obata and Hansen
@@ -44,7 +46,8 @@ gate) and ``add_back_method_bits_raw.tif`` (before it), ``evt2022_add_back_eligi
 rejections for the AOI under ``aoi_5county/``, a ``manifest.json`` naming the gate, plus
 ``establishment_tree_lists.csv`` keyed by ``(TM_ID, establishment_mode)`` and, in its
 ``summary.json``, the live basal area and TPA the added-back acres carry with mature
-donors vs. as established.
+donors vs. as established, and any donor that establishes nothing. Its ``patches`` counts
+the stitched raster's added-back patches, so one crossing a county line counts once.
 
 Dating and aging the add-back pixels (ADR 0003) is a second pass over a run folder:
 :mod:`pipeline.s1_initial_state.add_back_stand_age`.
@@ -70,8 +73,8 @@ from rasterio import features
 from rasterio.transform import Affine
 from rasterio.windows import Window
 
-from pipeline.ids import as_id_series, read_id_csv
-from pipeline.spatial_ref import project_crs
+from pipeline.ids import as_id_series, read_id_csv_rows
+from pipeline.spatial_ref import assert_project_crs, project_crs, resolution_m, to_project_crs
 from pipeline.s1_initial_state.add_back_methods import (
     DEFAULT_RULE,
     METHOD_PRIORITY,
@@ -89,6 +92,7 @@ from pipeline.s1_initial_state.evt_gate import (
 )
 from pipeline.s1_initial_state.finalize_add_back import ACRES_PER_PIXEL, apply_mmu
 from pipeline.s1_initial_state.impute_establishment import (
+    RING_RADII,
     EstablishmentMode,
     donor_assignments,
     establishment_effect,
@@ -96,6 +100,7 @@ from pipeline.s1_initial_state.impute_establishment import (
     load_establishment_policy,
     mode_for_stratum,
     scaled_establishment_lists,
+    unestablished_donors,
 )
 from pipeline.s1_initial_state.ownership_repair import (
     MAX_DISTANCE_PX,
@@ -109,6 +114,7 @@ from pipeline.s1_initial_state.statewide_repair import (
     GatedScores,
     legend_code_sets,
     scored_add_back,
+    stamp_donors,
     stratify_block,
 )
 
@@ -116,9 +122,10 @@ AOI_COUNTIES = {"12003": "Baker", "12023": "Columbia", "12047": "Hamilton",
                 "12121": "Suwannee", "12125": "Union"}
 OUT_ROOT = Path("/mnt/d/improved-rasters")
 AOI_NAME = "aoi_5county"
-PAD_PX = 64          # wider than the widest donor ring (63 px) and any sub-MMU patch
+PAD_PX = 64          # the first pad: wider than the widest donor ring (63 px)
+MAX_PAD_PX = 1024    # ~31 km; a patch reaching past this is a fault, not a pad to grow
 OUTSIDE = 255        # uint8 nodata outside the county
-PIXEL = 30.0
+PIXEL = float(resolution_m())
 
 HANSEN_TREECOVER_MIN = 30    # only ground that carried canopy in 2000
 
@@ -215,8 +222,9 @@ def read_on_grid(path: Path, grid: Grid, *, fill, indexes: int | list[int] = 1) 
     """
     height, width = grid.shape
     with rasterio.open(path) as src:
-        if src.crs.to_epsg() != 5070 or (src.transform.a, src.transform.e) != (PIXEL, -PIXEL):
-            raise ValueError(f"{path.name} is not a 30 m EPSG:5070 raster")
+        assert_project_crs(src, context=path.name)
+        if (src.transform.a, src.transform.e) != (PIXEL, -PIXEL):
+            raise ValueError(f"{path.name} is not a {PIXEL:g} m raster")
         col = (grid.transform.c - src.transform.c) / PIXEL
         row = (src.transform.f - grid.transform.f) / PIXEL
         if abs(col - round(col)) > 1e-6 or abs(row - round(row)) > 1e-6:
@@ -265,22 +273,6 @@ def hansen_dated(lossyear: np.ndarray, window: DisturbanceWindow = DEFAULT_WINDO
 def hansen_rule(lossyear: np.ndarray, treecover2000: np.ndarray,
                 window: DisturbanceWindow = DEFAULT_WINDOW) -> np.ndarray:
     return hansen_dated(lossyear, window) & (treecover2000 >= HANSEN_TREECOVER_MIN)
-
-
-def stamp_donors(ids: np.ndarray, labels: np.ndarray, assignments: pd.DataFrame) -> np.ndarray:
-    """Write each patch's donor ``TM_ID`` into ``ids`` in place; return the recovered mask.
-
-    A patch with no reachable donor stays a hole: stamping it would write ``TM_ID`` 0
-    (no plot) as if recovered, which FVS cannot initialize.
-    """
-    donor_per_patch = np.zeros(int(labels.max()) + 1, dtype=np.uint32)
-    for patch_id, value in assignments.get("donor_tm_id", pd.Series(dtype=object)).items():
-        if pd.notna(value):
-            donor_per_patch[patch_id] = int(value)
-    stamped = donor_per_patch[labels]
-    recovered = stamped > 0
-    ids[recovered] = stamped[recovered]
-    return recovered
 
 
 PATCH_COLUMNS = ["pixels", "acres", "stratum", "donor_tm_id", "est_year_low", "est_year_high",
@@ -376,7 +368,7 @@ def load_county(counties: Path, fips: str):
     rows = gpd.read_file(counties, where=f"ADMIN_FIPS = '{fips}'")
     if rows.empty:
         raise ValueError(f"county {fips} not found in {counties}")
-    return rows.to_crs(5070).geometry.union_all()
+    return to_project_crs(rows).geometry.union_all()
 
 
 def county_dir(out_root: Path, fips: str) -> Path:
@@ -395,6 +387,21 @@ def _method_masks(inputs: Inputs, grid: Grid, strata, hole, scored, gate,
         loss, cover = read_on_grid(inputs.hansen, grid, fill=0, indexes=[1, 2])
         masks[AddBackMethod.HANSEN_LOSS] = hansen_rule(loss, cover, window) & hole
     return MethodMasks(masks)
+
+
+def reaches_pad_edge(candidate: np.ndarray, inside: np.ndarray, margin: int = RING_RADII[-1]) -> bool:
+    """Whether a candidate patch touching the county comes within ``margin`` px of the grid's edge.
+
+    Such a patch, or its donor ring, may be cut off by the padding: this county would decide
+    it from part of it while a neighbouring county decides it whole, and the stitch could
+    give one patch two donors or two establishment modes.
+    """
+    labels, _ = label_patches(candidate)
+    near_edge = np.ones(candidate.shape, dtype=bool)
+    near_edge[margin:-margin, margin:-margin] = False
+    in_county = np.unique(labels[inside & candidate])
+    at_edge = np.unique(labels[near_edge & candidate])
+    return bool(np.intersect1d(in_county[in_county > 0], at_edge[at_edge > 0]).size)
 
 
 def _acres(mask: np.ndarray) -> float:
@@ -424,13 +431,13 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
                    reach: float = MAX_DISTANCE_PX,
                    stratum_modes: Mapping[int, EstablishmentMode] | None = None,
                    evt_gate: EvtGatePolicy = DEFAULT_EVT_GATE,
-                   window: DisturbanceWindow = DEFAULT_WINDOW) -> dict:
+                   window: DisturbanceWindow = DEFAULT_WINDOW, pad: int = PAD_PX) -> dict:
     if stratum_modes is None:
         stratum_modes = load_establishment_policy().stratum_modes
     geom = load_county(inputs.counties, fips)
     with rasterio.open(inputs.treemap) as src:
         tm_transform, tm_nodata = src.transform, src.nodata
-    grid = county_grid(geom.bounds, tm_transform)
+    grid = county_grid(geom.bounds, tm_transform, pad)
 
     tm = read_on_grid(inputs.treemap, grid, fill=tm_nodata)
     tm_ids = np.where(tm == tm_nodata, 0, tm).astype(np.uint32)
@@ -464,10 +471,16 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
                       stratum_modes=stratum_modes, scope=scope, reach=reach,
                       eligible=eligible & landuse_ok,
                       patch_blocked=patch_blocking(evt[2022], evt_gate))
+    if reaches_pad_edge(r.masks.combine(rule) & hole, inside):
+        if 2 * pad > MAX_PAD_PX:
+            raise ValueError(f"county {fips}: a candidate patch still reaches the edge of a {pad} px pad")
+        return improve_county(fips, inputs, out_root, rule=rule, min_acres=min_acres, scope=scope,
+                              reach=reach, stratum_modes=stratum_modes, evt_gate=evt_gate,
+                              window=window, pad=2 * pad)
 
     # Crop the padding away and mask to the county.
-    crop = (slice(PAD_PX, -PAD_PX), slice(PAD_PX, -PAD_PX))
-    out_transform = grid.transform * Affine.translation(PAD_PX, PAD_PX)
+    crop = (slice(pad, -pad), slice(pad, -pad))
+    out_transform = grid.transform * Affine.translation(pad, pad)
     outside = ~inside[crop]
 
     def county(values: np.ndarray, nodata):
@@ -530,6 +543,7 @@ def improve_county(fips: str, inputs: Inputs = Inputs(), out_root: Path = OUT_RO
     summary = county_summary(fips, r, strata, land, crop, outside, rule, min_acres, scope, reach,
                              patches, evt_gate=evt_gate, window=window,
                              landuse_rejected=landuse_rejected, landuse_years=landuse_years)
+    summary["pad_px"] = pad
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     return summary
 
@@ -689,17 +703,21 @@ def stitch_establishment(patches: pd.DataFrame, inputs: Inputs, out_dir: Path) -
     The lists are keyed by ``(TM_ID, establishment_mode)``. The effect compares the live
     basal area and TPA of the added-back acres under their mature donors with what is
     established, AOI-wide and by mode; a patch crossing a county line counts its pixels
-    in each county once.
+    in each county once. ``unestablished_donors`` lists each donor and mode with no rows, and
+    the acres left with nothing to initialize from.
     """
     resolved = patches.dropna(subset=["donor_tm_id"]).rename(columns={"donor_tm_id": "TM_ID"})
     donor_modes = resolved[["TM_ID", "establishment_mode"]].drop_duplicates()
-    tree_table = read_id_csv(inputs.tree_table, usecols=TREE_COLUMNS)
-    donor_rows = tree_table[tree_table["TM_ID"].isin(set(donor_modes["TM_ID"]))]
+    donor_rows = read_id_csv_rows(inputs.tree_table, "TM_ID", set(donor_modes["TM_ID"]),
+                                  usecols=TREE_COLUMNS)
     policy = load_establishment_policy()
     lists = scaled_establishment_lists(donor_modes, donor_rows,
                                        donor_forest_types(inputs.vat, donor_modes["TM_ID"]), policy)
     lists.to_csv(out_dir / "establishment_tree_lists.csv", index=False)
     acres = resolved.assign(acres=resolved["county_pixels"] * ACRES_PER_PIXEL)
+    keys = ["TM_ID", "establishment_mode"]
+    unestablished = unestablished_donors(donor_modes, lists).merge(
+        acres.astype({k: object for k in keys}).groupby(keys, as_index=False)["acres"].sum(), on=keys)
     return {
         "target_age": policy.target_age,
         "density": str(policy.density),
@@ -707,16 +725,28 @@ def stitch_establishment(patches: pd.DataFrame, inputs: Inputs, out_dir: Path) -
         "donors": int(donor_modes["TM_ID"].nunique()),
         "tree_list_rows": {str(m): int(n) for m, n in lists.groupby("establishment_mode").size().items()},
         "live_effect": establishment_effect(acres, donor_rows, lists),
+        "unestablished_donors": unestablished.round({"acres": 1}).to_dict("records"),
     }
 
 
 SUM_KEYS = ("county_acres", "land_acres", "published_forest_acres", "hole_acres",
             "rule_accepted_before_mmu_acres", "added_back_acres",
-            "dropped_by_mmu_or_no_donor_acres", "improved_forest_acres", "patches")
+            "dropped_by_mmu_or_no_donor_acres", "improved_forest_acres")
+
+
+def aoi_patch_count(provenance: np.ndarray) -> int:
+    """Added-back patches in a stitched provenance raster, each once wherever a county line cuts it.
+
+    Summing the counties' ``patches`` would count a crossing patch once per county it touches.
+    """
+    return label_patches(TreeMapProvenance.added_back(provenance))[1]
 
 
 def sum_county_summaries(summaries: list[dict]) -> dict:
-    """The AOI totals: acres summed over counties; method status and rule from the first."""
+    """The AOI totals: acres summed over counties; method status and rule from the first.
+
+    Not ``patches``: :func:`stitch` counts them on the stitched raster (:func:`aoi_patch_count`).
+    """
     first = summaries[0]
     total = {k: round(sum(s[k] for s in summaries), 1) for k in SUM_KEYS}
     total["counties"] = [f"{s['county_fips']} {s['county']}" for s in summaries]
@@ -759,6 +789,8 @@ def stitch(fips_list: list[str], out_root: Path = OUT_ROOT, inputs: Inputs = Inp
     establishment = stitch_establishment(patches, inputs, out_dir)
 
     total = sum_county_summaries(summaries)
+    with rasterio.open(out_dir / "treemap2022_provenance.tif") as src:
+        total["patches"] = aoi_patch_count(src.read(1))
     total["stitch_overlap_pixels"] = overlaps
     total["establishment"] = establishment
     (out_dir / "summary.json").write_text(json.dumps(total, indent=2))
