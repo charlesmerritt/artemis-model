@@ -52,7 +52,10 @@ TreeMap holes before and after. Code that does not serve that single pipeline is
    `perseus-gee`, `lastDist` on the TreeMap lattice, mosaic (latest year wins) as the region's
    `obata.tif`; `--obata-tif` could then default to it.
 3. `county_improvement --state FL --recipe v4 v5 --out-root runs/fl`: v4 resumes, v5 runs,
-   compare writes both. Then rerun `experiments/2026-10-19_fl-statewide-leto` on the output.
+   compare writes both. Then run LETO on the output. (Done since: `pipeline/leto_stage.py`
+   ran it on the v4 repair as `runs/fl_v4_statewide_leto`. The per-county experiment named
+   here, `experiments/2026-10-19_fl-statewide-leto`, was never merged; its code is in tag
+   `archive/per-87-wip`.)
 
 ## Stale code: not yet part of one pipeline
 

@@ -201,7 +201,7 @@ prescriptions:
     rationale: >
       Added 2026-10-08 so that every owner class and every forest type has both a short
       and a long rotation ending in a clearcut
-      (experiments/2026-10-08_permissive-menus). 30 years is a short hardwood/mixed
+      (experiments/2026-10-08_permissive-menus, tag archive/fl5-leto-stands). 30 years is a short hardwood/mixed
       pulpwood rotation; regeneration follows the stand's own composition (Diaz et al.).
 
   family_light_thin:

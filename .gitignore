@@ -27,11 +27,6 @@ data/regions/
 data/runs/
 # An experiment's working data; commit its code, README and small outputs only
 experiments/*/work/
-# Experiments whose code is on a local-only branch (experiment/fl5-leto-stands): only
-# their generated data is here
-experiments/2026-10-05_fl5-harvest-deck/
-experiments/2026-10-08_permissive-menus/
-experiments/2026-10-19_fl-statewide-leto/
 
 # GEE credentials
 .config/earthengine/
