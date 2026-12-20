@@ -1,8 +1,8 @@
-"""Figures and numbers for the timberland slides of docs/improved-rasters-fl/presentation.html (ADR 0006).
+"""Figures and numbers for ADR 0006: what the timberland rule changes in the statewide Florida run.
 
 Reads two statewide ``leto`` runs, the one before the timberland rule (``--before``, run under
 what ``all_forest`` now names) and the one after (``--after``), and writes small committed files
-next to the deck: ``data/timberland_*.csv`` and ``figures/fig16_*.png``.
+beside this script: ``data/timberland_*.csv`` and ``figures/fig16_*.png``.
 
     uv run python docs/improved-rasters-fl/make_timberland_figures.py --before <run> --after <run>
     uv run python docs/improved-rasters-fl/make_timberland_figures.py ... --only reserved \\
