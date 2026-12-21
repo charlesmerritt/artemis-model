@@ -57,12 +57,38 @@ def test_drive_paths_named_in_code_resolve_into_their_group(path, remote):
     assert _in_bucket(path) == remote
 
 
-def test_every_retired_path_names_a_home_inside_a_group():
-    retired = data_access.data_paths()["r2"]["retired"]
-    assert retired["delete_after"]
-    for old, new in retired["moves"].items():
-        assert old.split("/")[0] not in GROUPS, old
-        assert new.split("/")[0] in GROUPS, new
+def test_no_retired_paths_remain():
+    # The pre-ADR-0007 copies were deleted on 2026-12-09, so nothing may point at them.
+    assert "retired" not in data_access.data_paths()["r2"]
+
+
+@pytest.mark.parametrize("path,remote", [
+    # Moved out of the repo-data mirror into legacy/ on 2026-12-09.
+    ("data/interim/clearcut_ag/feature_table.csv", "legacy/clearcut_ag/feature_table.csv"),
+    ("data/interim/management_units_pilot/pilot_aoi.gpkg", "legacy/management_units_pilot/pilot_aoi.gpkg"),
+    ("data/interim/similarity_finder/similarity_Marion_2023_thr86.gpkg",
+     "legacy/similarity_finder/similarity_Marion_2023_thr86.gpkg"),
+    # The interim FVS output was a copy of the FVS project in legacy/.
+    ("data/interim/no_management_fl5co_fvs_output/fvs_trajectory.csv",
+     "legacy/Artemis_project_fvs_copy_no_management/fvs_trajectory.csv"),
+    # Its two files that differed from that copy were kept beside it, renamed.
+    ("data/interim/no_management_fl5co_fvs_output/FVSProject.db",
+     "legacy/Artemis_project_fvs_copy_no_management/FVSProject.interim.db"),
+    ("data/interim/no_management_fl5co_fvs_output/FVSOnline.log",
+     "legacy/Artemis_project_fvs_copy_no_management/FVSOnline.interim.log"),
+    # Everything else in the repo's data/ tree is still mirrored under Artemis_data/.
+    ("data/interim/treemap_county_summary/treemap_southeast_state_summary.csv",
+     "Artemis_data/interim/treemap_county_summary/treemap_southeast_state_summary.csv"),
+    ("data/runs/fl_v4_statewide_leto/leto.json", "Artemis_data/runs/fl_v4_statewide_leto/leto.json"),
+])
+def test_repo_data_paths_resolve_through_repo_data_renames(path, remote):
+    assert _in_bucket(data_access.repo_root() / path) == remote
+
+
+def test_every_repo_data_rename_lands_inside_a_group():
+    for source, target in data_access.data_paths()["r2"]["repo_data_renames"].items():
+        assert not source.startswith("data/"), source  # keys are relative to <repo>/data
+        assert target.split("/")[0] in GROUPS, target
 
 
 @pytest.mark.production_data
