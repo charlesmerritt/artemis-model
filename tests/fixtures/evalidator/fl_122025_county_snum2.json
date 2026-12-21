@@ -1,0 +1,189 @@
+{
+ "EVALIDatorOutput": {
+  "numeratorAttributeNumber": 2,
+  "numeratorName": "Area of forest land, in acres",
+  "FIAorRPAfilter": "RPADEF as the forest land definition.",
+  "selectedInventories": {
+   "stateInventory": [
+    "Florida 122025"
+   ]
+  },
+  "pageVariable": "None",
+  "pageTime": "Current",
+  "rowVariable": "County code and name",
+  "rowTime": "Current",
+  "columnVariable": "All live stocking",
+  "columnTime": "Current",
+  "estimateNote": "",
+  "filterNonratioEst": "",
+  "row": [
+   {
+    "content": "Total",
+    "column": [
+     {
+      "content": "Total",
+      "cellValueNumerator": 16608123.380032917,
+      "cellSE": 0.9090104329,
+      "cellPlotNumerator": 3181
+     },
+     {
+      "content": "Overstocked",
+      "cellValueNumerator": 1618846.6741043406,
+      "cellSE": 5.2379071752,
+      "cellPlotNumerator": 452
+     },
+     {
+      "content": "Fully stocked",
+      "cellValueNumerator": 5829731.393357978,
+      "cellSE": 2.5074158816,
+      "cellPlotNumerator": 1217
+     },
+     {
+      "content": "Medium stocked",
+      "cellValueNumerator": 5536656.844947848,
+      "cellSE": 2.6218645277,
+      "cellPlotNumerator": 1213
+     },
+     {
+      "content": "Poorly stocked",
+      "cellValueNumerator": 3155902.550475328,
+      "cellSE": 3.7151846118,
+      "cellPlotNumerator": 747
+     },
+     {
+      "content": "Nonstocked",
+      "cellValueNumerator": 466985.9171474212,
+      "cellSE": 9.6115266614,
+      "cellPlotNumerator": 191
+     }
+    ]
+   },
+   {
+    "content": "12001 FL Alachua",
+    "column": [
+     {
+      "content": "Total",
+      "cellValueNumerator": 295364.2781052286,
+      "cellSE": 13.5834526579,
+      "cellPlotNumerator": 56
+     },
+     {
+      "content": "Overstocked",
+      "cellValueNumerator": 14741.8242165964,
+      "cellSE": 49.7462510596,
+      "cellPlotNumerator": 6
+     },
+     {
+      "content": "Fully stocked",
+      "cellValueNumerator": 95605.742842223,
+      "cellSE": 23.3056261958,
+      "cellPlotNumerator": 19
+     },
+     {
+      "content": "Medium stocked",
+      "cellValueNumerator": 109637.0520726076,
+      "cellSE": 22.2604305307,
+      "cellPlotNumerator": 23
+     },
+     {
+      "content": "Poorly stocked",
+      "cellValueNumerator": 62687.3633294184,
+      "cellSE": 29.7700049302,
+      "cellPlotNumerator": 13
+     },
+     {
+      "content": "Nonstocked",
+      "cellValueNumerator": 12692.2956443832,
+      "cellSE": 55.7261456623,
+      "cellPlotNumerator": 5
+     }
+    ]
+   },
+   {
+    "content": "12025 FL Dade",
+    "column": [
+     {
+      "content": "Total",
+      "cellValueNumerator": 144309.4706014478,
+      "cellSE": 20.6356349904,
+      "cellPlotNumerator": 19
+     },
+     {
+      "content": "Overstocked",
+      "cellValueNumerator": 44709.300280272,
+      "cellSE": 36.292992958,
+      "cellPlotNumerator": 8
+     },
+     {
+      "content": "Fully stocked",
+      "cellValueNumerator": 25187.4909111934,
+      "cellSE": 49.6374504887,
+      "cellPlotNumerator": 4
+     },
+     {
+      "content": "Medium stocked",
+      "cellValueNumerator": 19324.0409708592,
+      "cellSE": 58.12985191,
+      "cellPlotNumerator": 3
+     },
+     {
+      "content": "Poorly stocked",
+      "cellValueNumerator": 51693.703263342,
+      "cellSE": 35.3167671502,
+      "cellPlotNumerator": 3
+     },
+     {
+      "content": "Nonstocked",
+      "cellValueNumerator": 3394.9351757812,
+      "cellSE": 69.2712952142,
+      "cellPlotNumerator": 2
+     }
+    ]
+   },
+   {
+    "content": "12121 FL Suwannee",
+    "column": [
+     {
+      "content": "Total",
+      "cellValueNumerator": 233789.3867018287,
+      "cellSE": 15.5441921328,
+      "cellPlotNumerator": 44
+     },
+     {
+      "content": "Overstocked",
+      "cellValueNumerator": 20698.3586998476,
+      "cellSE": 52.116456539,
+      "cellPlotNumerator": 6
+     },
+     {
+      "content": "Fully stocked",
+      "cellValueNumerator": 94584.891627443,
+      "cellSE": 23.4097978348,
+      "cellPlotNumerator": 20
+     },
+     {
+      "content": "Medium stocked",
+      "cellValueNumerator": 87963.346972452,
+      "cellSE": 24.5675899062,
+      "cellPlotNumerator": 18
+     },
+     {
+      "content": "Poorly stocked",
+      "cellValueNumerator": 22501.3308852417,
+      "cellSE": 47.911270732,
+      "cellPlotNumerator": 6
+     },
+     {
+      "content": "Nonstocked",
+      "cellValueNumerator": 8041.4585168445,
+      "cellSE": 62.7823868627,
+      "cellPlotNumerator": 5
+     }
+    ]
+   }
+  ],
+  "citation": "USDA Forest Service, Forest Inventory and Analysis Program, Tue, 15 Dec 2026 19:47:45 GMT. Forest Inventory FIADB-API web-application Version 2.1.2. St. Paul, MN: U.S. Department of Agriculture, Forest Service, Northern Research Station. [Available only on internet: http://apps.fs.usda.gov/fiadb-api/evalidator]",
+  "startTime": "Tue Dec 15 19:47:44 GMT",
+  "endTime": "Tue Dec 15 19:47:45 GMT"
+ }
+}
