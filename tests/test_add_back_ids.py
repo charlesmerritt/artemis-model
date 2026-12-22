@@ -20,6 +20,7 @@ from pipeline.s1_initial_state.add_back_ids import (
     number_keys,
     read_vat,
     pixel_stand_ages,
+    run_detectors,
     write_add_back_ids,
 )
 from pipeline.s1_initial_state.add_back_stand_age import CutYearDetector as D
@@ -376,3 +377,49 @@ def test_the_outputs_do_not_depend_on_how_many_rows_are_read_at_a_time(tmp_path,
     report = json.loads((by_row / "young_plots" / "validation.json").read_text())
     assert all(report["checks"].values())
     assert report["counts"]["add_back_pixels"] == 12
+
+
+# ── the detector rasters a run is dated with ────────────────────────────────────────────
+
+
+def _run_dir(tmp_path, obata, hansen=None, methods=("obata_disturbance",)):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "manifest.json").write_text(json.dumps({
+        "methods": dict.fromkeys(methods, "run"),
+        "inputs": {"obata": None if obata is None else str(obata),
+                   "hansen": None if hansen is None else str(hansen)}}))
+    return run
+
+
+def test_a_v5_run_is_dated_with_the_statewide_obata_its_manifest_names(tmp_path):
+    mosaic = tmp_path / "fl" / "obata.tif"     # what run_manifest records for v5
+    mosaic.parent.mkdir()
+    mosaic.write_text("x")
+    assert run_detectors(_run_dir(tmp_path, mosaic), None, None) == (mosaic, None)
+
+
+def test_another_obata_passed_while_the_runs_own_is_here_is_refused(tmp_path):
+    mosaic, scene = tmp_path / "obata.tif", tmp_path / "p17r39.tif"
+    mosaic.write_text("x")
+    scene.write_text("x")
+    run = _run_dir(tmp_path, mosaic)
+    with pytest.raises(ValueError, match="drop --obata-tif"):
+        run_detectors(run, scene, None)
+    assert run_detectors(run, mosaic, None) == (mosaic, None)   # the same raster is fine
+
+
+def test_a_passed_obata_stands_in_for_a_manifest_raster_that_moved(tmp_path):
+    moved = tmp_path / "here" / "obata.tif"
+    moved.parent.mkdir()
+    moved.write_text("x")
+    run = _run_dir(tmp_path, tmp_path / "gone" / "obata.tif")
+    assert run_detectors(run, moved, None) == (moved, None)
+    with pytest.raises(ValueError, match="pass --obata-tif"):
+        run_detectors(run, None, None)
+
+
+def test_a_detector_the_run_did_not_use_is_not_read_from_the_manifest(tmp_path):
+    run = _run_dir(tmp_path, tmp_path / "gone.tif", methods=("bookends",))
+    assert run_detectors(run, None, None) == (None, None)
+
