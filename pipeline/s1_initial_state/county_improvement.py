@@ -239,9 +239,10 @@ RECIPES = {
     Recipe.V4: RecipeSettings(ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN,
                               EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4,
                               DisturbanceWindow.Y2012_2022, min_acres=5.0),
-    # LETO decides stand size; Maine's 5 ac dropped half the accepted add-back.
+    # LETO decides stand size; Maine's 5 ac dropped half the accepted add-back. Without the
+    # minimum, v4's gate let in developed/urban tree cover as tiny patches, so v5 gates it.
     Recipe.V5: RecipeSettings(ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN,
-                              EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4,
+                              EvtGatePolicy.AGRICULTURE_ALL_DEVELOPED_PASTURE_QUARRY_V5,
                               DisturbanceWindow.Y2012_2022, min_acres=0.0,
                               hole_model=HoleModel.ZONES, obata=ObataCoverage.STATEWIDE),
 }
