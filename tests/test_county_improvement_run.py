@@ -304,7 +304,8 @@ def _bookends_args():
 
 def test_without_detector_rasters_only_bookends_run_and_the_detectors_are_pending(tmp_path):
     inputs, grid = _masks_inputs(tmp_path)
-    masks = ci._method_masks(inputs, grid, *_bookends_args(), DisturbanceWindow.Y2012_2022).masks
+    masks = ci._method_masks(inputs, grid, *_bookends_args(), DisturbanceWindow.Y2012_2022,
+                             inputs.obata).masks
     assert masks[AddBackMethod.BOOKENDS].tolist() == [[True, False, False, False]]
     assert masks[AddBackMethod.OBATA_DISTURBANCE] is None
     assert masks[AddBackMethod.HANSEN_LOSS] is None
@@ -314,11 +315,12 @@ def test_detectors_propose_holes_inside_the_recipe_window(tmp_path):
     inputs, grid = _masks_inputs(tmp_path, obata=[2015, 2011, 2015, 2015],
                                  hansen=[[15, 15, 11, 15], [50, 50, 50, 50]])
     window = DisturbanceWindow.Y2012_2022
-    masks = ci._method_masks(inputs, grid, *_bookends_args(), window).masks
+    masks = ci._method_masks(inputs, grid, *_bookends_args(), window, inputs.obata).masks
     # The last pixel is no hole; the second is cut before the window for Obata, the third for Hansen.
     assert masks[AddBackMethod.OBATA_DISTURBANCE].tolist() == [[True, False, True, False]]
     assert masks[AddBackMethod.HANSEN_LOSS].tolist() == [[True, True, False, False]]
-    published = ci._method_masks(inputs, grid, *_bookends_args(), DisturbanceWindow.PUBLISHED).masks
+    published = ci._method_masks(inputs, grid, *_bookends_args(), DisturbanceWindow.PUBLISHED,
+                                 inputs.obata).masks
     assert published[AddBackMethod.OBATA_DISTURBANCE].tolist() == [[True, True, True, False]]
     assert published[AddBackMethod.HANSEN_LOSS].tolist() == [[True, True, True, False]]
 
