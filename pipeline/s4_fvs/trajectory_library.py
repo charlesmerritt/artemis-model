@@ -67,6 +67,7 @@ CYCLE_COLUMNS = ["run_hash", "PLT_CN", "cycle", "calendar_year", "Age", "BA", "M
                  "removed_merch_cuft_per_ac"]
 CYCLE_ORDER = ["PLT_CN", "run_hash", "calendar_year"]   # the order one pass wrote rows in
 CHECKPOINT_RUNS = 2000
+TRIAL_RUNS = 5                         # this many failures and no success: is it FVS itself?
 
 OFFSETS_0_15 = (0, 5, 10, 15)          # 2026-09-14's grid
 OFFSETS_0_25 = (0, 5, 10, 15, 20, 25)  # AGENTS.md's 5-25 year offsets
@@ -381,6 +382,22 @@ class RunPaths:
         return self.work / "fvs_cycles.parts"
 
 
+class FvsCannotRun(RuntimeError):
+    """FVS itself is missing or broken, as opposed to a few stands it cannot grow."""
+
+
+def check_fvs_bin(fvs_bin: Path) -> None:
+    """Stop before any work when ``fvs_bin`` is not a program that can be started."""
+    if not fvs_bin.is_file():
+        problem = "no FVS program at"
+    elif not os.access(fvs_bin, os.X_OK):
+        problem = "the FVS program is not executable:"
+    else:
+        return
+    raise FvsCannotRun(f"{problem} {fvs_bin}\n"
+                       "  build it, or point to it with --fvs-bin or FVSSN_BIN")
+
+
 def run_one(args: tuple[str, str, str, str]) -> tuple[str, str | None, list[dict]]:
     """One FVS run in an isolated directory, fail-closed.
 
@@ -499,6 +516,12 @@ def _cached_runs(paths: RunPaths) -> set[str]:
     return have
 
 
+def _record_failures(paths: RunPaths, failures: list[dict]) -> None:
+    prev_fail = pd.read_csv(paths.failures) if paths.failures.exists() else pd.DataFrame()
+    pd.concat([prev_fail, pd.DataFrame(failures, columns=["run_hash", "error"])]).to_csv(
+        paths.failures, index=False)
+
+
 def run_fvs(keyfiles: dict[str, str], plt_of: dict[str, str], paths: RunPaths,
             workers: int, checkpoint_runs: int = CHECKPOINT_RUNS) -> None:
     """Run every keyfile not yet in ``paths.cycles``; append its cycles and any failures.
@@ -507,6 +530,11 @@ def run_fvs(keyfiles: dict[str, str], plt_of: dict[str, str], paths: RunPaths,
     runs are written to ``paths.parts``, so memory stays bounded by one checkpoint and a
     killed call resumes where it stopped. The finished cycles file is the one a single
     pass would write: earlier cycles first, then this call's rows by plot, run and year.
+
+    A few failed runs are normal: they are recorded and warned about. When the first
+    `TRIAL_RUNS` all fail, FVS itself is suspect and the call stops with `FvsCannotRun`,
+    unless a run that worked before still does. That exception is a finished library
+    retrying only the runs that failed last time.
     """
     have = _cached_runs(paths)
     todo = sorted(set(keyfiles) - have)
@@ -515,17 +543,22 @@ def run_fvs(keyfiles: dict[str, str], plt_of: dict[str, str], paths: RunPaths,
     if not todo:
         _fold_parts(paths)
         return
+    check_fvs_bin(paths.fvs_bin)
     paths.keyfiles.mkdir(parents=True, exist_ok=True)
-    tasks = []
-    for h in todo:
+
+    def task(h: str) -> tuple[str, str, str, str, str]:
         path = paths.keyfiles / f"{h}.key"
         path.write_text(keyfiles[h])
         # Absolute: each run symlinks the database into its own temporary directory, where
         # a relative path dangles and FVS stops with code 20 on every run.
-        tasks.append((h, plt_of[h], str(path.resolve()), str(paths.data_db.resolve()),
-                      str(paths.fvs_bin.resolve())))
+        return (h, plt_of[h], str(path.resolve()), str(paths.data_db.resolve()),
+                str(paths.fvs_bin.resolve()))
+
+    tasks = [task(h) for h in todo]
+    worked_before = min(set(keyfiles) & have, default=None)
 
     failures, incomplete, pending = [], [], []
+    proven = False                         # FVS has worked at least once in this call
     with ProcessPoolExecutor(max_workers=workers) as pool:
         # No list of futures is kept: a finished future holds its run's rows, so keeping them
         # all would hold every run in memory however often the rows are checkpointed.
@@ -539,6 +572,18 @@ def run_fvs(keyfiles: dict[str, str], plt_of: dict[str, str], paths: RunPaths,
                 failures.append({"run_hash": h, "error": err})
             else:
                 pending.append(cycles)
+                proven = True
+            if not proven and n == min(TRIAL_RUNS, len(tasks)):
+                if worked_before is None or _run_and_reduce(task(worked_before))[1]:
+                    pool.shutdown(cancel_futures=True)
+                    failures += [{"run_hash": i, "error": "incomplete cycle grid"}
+                                 for i in incomplete]
+                    _record_failures(paths, failures)
+                    raise FvsCannotRun(
+                        f"FVS is not working: the first {n} of {len(tasks)} runs all failed "
+                        f"({failures[-1]['error']})\n"
+                        f"  stopped there; the failures are in {paths.failures}")
+                proven = True
             if len(pending) >= checkpoint_runs:
                 _write_part(paths.parts, pending)
                 pending = []
@@ -550,7 +595,7 @@ def run_fvs(keyfiles: dict[str, str], plt_of: dict[str, str], paths: RunPaths,
     _fold_parts(paths)
 
     failures += [{"run_hash": h, "error": "incomplete cycle grid"} for h in sorted(incomplete)]
-    prev_fail = pd.read_csv(paths.failures) if paths.failures.exists() else pd.DataFrame()
-    pd.concat([prev_fail, pd.DataFrame(failures, columns=["run_hash", "error"])]).to_csv(
-        paths.failures, index=False)
-    log.info("FVS done: %d runs added, %d failed", len(todo) - len(failures), len(failures))
+    _record_failures(paths, failures)
+    log.log(logging.WARNING if failures else logging.INFO,
+            "FVS done: %d runs added, %d failed%s", len(todo) - len(failures), len(failures),
+            f" of {len(todo)}, listed in {paths.failures}" if failures else "")
