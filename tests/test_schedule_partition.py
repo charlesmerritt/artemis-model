@@ -127,3 +127,19 @@ def test_a_federal_stand_without_the_split_stops_the_run(tmp_path):
     (tmp_path / "tpo_owner_groups.csv").unlink()
     with pytest.raises(ValueError, match="12005-2"):
         _schedule(tmp_path, _targets(tmp_path))
+
+
+def test_units_scheduled_in_sequence_never_read_an_earlier_units_stand_lookup(tmp_path,
+                                                                              monkeypatch):
+    # The annealer caches stand attributes per frame. Units run one after another in one
+    # process, and CPython may hand a freed unit's frame address to the next unit's frame.
+    # Giving every frame the same id makes that reuse certain, so unit 2 must still read
+    # its own stands rather than unit 1's (a KeyError on '12005-1' when it did not).
+    from pipeline.s3_management import annealer
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    monkeypatch.setattr(annealer, "id", lambda obj: 0, raising=False)
+    annealer._LOOKUPS.clear()
+    _schedule(tmp_path, targets)
+    for u in ("1", "2"):
+        assert (tmp_path / "schedule" / u / "summary.json").exists()
