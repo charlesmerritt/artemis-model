@@ -3,7 +3,12 @@
 # harvest-level scenarios, on the statewide LETO run built from the v4 raster repair.
 #
 #   experiments/2026-12-22_florida-statewide/run.sh go     # the one command to start it all
+#   experiments/2026-12-22_florida-statewide/run.sh status # is a run going, and how far it got
 #   experiments/2026-12-22_florida-statewide/run.sh alt    # the alternative scenario(s), after go
+#
+# Check `status` before a `git pull`: a run that is going keeps the code it started with
+# only inside the running process; stages it starts later would pick up the pulled code.
+# `go` and `alt` refuse to start while a run is going.
 #   experiments/2026-12-22_florida-statewide/run.sh [stage ...]
 #
 # `alt` schedules the practice-limit scenarios in LIMITS (config/scenarios.yaml,
@@ -185,7 +190,47 @@ setup() {
   fi
 }
 
+running() {   # pids of a Florida run still going: the background copies or a pipeline stage
+  pgrep -f "fl_statewide_run.sh|fl_alt_run.sh|main.py (library|schedule|schedule-merge|outputs)" \
+    | grep -vx "$$" || true
+}
+
+refuse_if_running() {
+  local pids
+  pids=$(running)
+  if [ -n "$pids" ]; then
+    echo "A Florida run is still going (pids: $(echo $pids)). Leave it to finish."
+    echo "See where it is with: $0 status"
+    exit 1
+  fi
+}
+
+status() {   # where the run stands; exits 3 while a run is still going
+  local pids done_units total
+  pids=$(running)
+  if [ -n "$pids" ]; then echo "running: yes (pids: $(echo $pids))"; else echo "running: no"; fi
+  done_units=$(ls "$RUN"/schedule/*/summary.json 2>/dev/null | wc -l)
+  total=$(uv run python -c "import pandas as pd; t=pd.read_csv('$TARGETS', dtype=str); \
+print(t.loc[t['level']=='county','unitcd'].nunique())" 2>/dev/null || echo "?")
+  echo "base schedule: $done_units of $total survey units done"
+  [ -f "$RUN/plan.csv.gz" ] && echo "base plan: merged" || echo "base plan: not merged yet"
+  [ -f "$RUN/outputs/outputs.json" ] && echo "base maps: done" || echo "base maps: not yet"
+  local d
+  for d in "$RUN"/scenarios/*/; do
+    [ -d "$d" ] || continue
+    echo "scenario $(basename "$d"): $(ls "$d"schedule/*/summary.json 2>/dev/null | wc -l) units done," \
+      "$([ -f "$d/plan.csv.gz" ] && echo merged || echo not merged)," \
+      "$([ -f "$d/outputs/outputs.json" ] && echo maps done || echo no maps yet)"
+  done
+  local f
+  for f in fl_statewide.log fl_alt.log; do
+    [ -f "$f" ] && { echo "--- last lines of $f"; tail -n 3 "$f"; }
+  done
+  [ -z "$pids" ] || exit 3
+}
+
 go() {
+  refuse_if_running
   setup
   check
   local rest=(library split schedule outputs scenarios compare)
@@ -340,6 +385,11 @@ results() {   # one small JSON of every finished run's numbers, for the results 
 }
 
 alt() {   # launch the practice-limit scenario(s) in the background; the base is not rerun
+  refuse_if_running
+  if [ ! -f "$RUN/plan.csv.gz" ] || [ ! -f "$RUN/outputs/outputs.json" ]; then
+    echo "The main run hasn't finished (no merged plan or maps in $RUN). Run '$0 go' first."
+    exit 1
+  fi
   setup
   local free_gb
   free_gb=$(df -Pk "$RUN" | awk 'NR==2 {print int($4/1048576)}')
@@ -360,7 +410,7 @@ alt() {   # launch the practice-limit scenario(s) in the background; the base is
 
 for stage in "${STAGES[@]}"; do
   case "$stage" in
-    go|alt|setup|check|library|split|schedule|outputs|scenarios|limits|compare|results) "$stage" ;;
+    go|alt|status|setup|check|library|split|schedule|outputs|scenarios|limits|compare|results) "$stage" ;;
     *) echo "unknown stage: $stage"; exit 2 ;;
   esac
 done

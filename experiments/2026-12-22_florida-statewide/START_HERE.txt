@@ -2,7 +2,20 @@ Florida statewide ARTEMIS run: one command (Dec 23, v4 rasters, no carbon)
 
 In your worktree of the scenario-harvest-levels branch:
 
-   cd ~/Projects/work/artemis-scenarios && git pull origin scenario-harvest-levels && experiments/2026-12-22_florida-statewide/run.sh go
+   cd ~/Projects/work/artemis-scenarios && experiments/2026-12-22_florida-statewide/run.sh status && git pull origin scenario-harvest-levels && experiments/2026-12-22_florida-statewide/run.sh go
+
+`status` comes first: it says whether a run is still going and how many survey units are
+done, and it stops the line there (exit 3) while a run is going, so nothing is pulled under
+it. A running process keeps its code, but the stages it starts later would load whatever
+was pulled. `go` and `alt` also refuse to start while a run is going.
+
+Once the main run has finished (status shows the base plan merged and the maps done), the
+alternative scenario (family forests without clearcuts) is the same line ending in `alt`:
+
+   cd ~/Projects/work/artemis-scenarios && experiments/2026-12-22_florida-statewide/run.sh status && git pull origin scenario-harvest-levels && experiments/2026-12-22_florida-statewide/run.sh alt
+
+Logging out of the desktop can end a background run. Stay logged in, or start it from a
+terminal multiplexer such as tmux.
 
 `go` does everything:
    - links .env (the R2 keys, RCLONE_CONFIG_R2_*), fvs/bin and
@@ -19,7 +32,7 @@ In your worktree of the scenario-harvest-levels branch:
      compare in the background
 
 Watch it:  tail -f fl_statewide.log
-Stopped?   Run the same command again; every stage resumes.
+Stopped?   Run the same command again; every stage resumes, finished survey units are kept.
 
 Settings by env: WORKERS (default CPUs-2), RESTARTS (11), LEVELS ("very_low very_high"),
 COST_FORM (default projection.yaml's), RUN, FVSSN_BIN, TARGETS.
