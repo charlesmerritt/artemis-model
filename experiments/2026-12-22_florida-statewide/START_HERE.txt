@@ -1,24 +1,21 @@
-Florida statewide ARTEMIS run: steps for the workstation (Dec 22, v4 rasters, no carbon)
+Florida statewide ARTEMIS run: one command (Dec 23, v4 rasters, no carbon)
 
-1. Get the branch. In your artemis-model checkout:
-   git fetch origin
-   git switch scenario-harvest-levels
-   uv sync
+In your worktree of the scenario-harvest-levels branch:
 
-2. Copy the statewide LETO run from R2 (rclone remote r2, as pipeline/data_access.py uses;
-   the path follows data/index.md and was not checked from a machine with R2 access):
-   rclone copy r2:artemis-r2/data/Artemis_data/runs/fl_v4_statewide_timberland \
-     data/runs/fl_v4_statewide_timberland --progress
+   cd ~/Projects/work/artemis-scenarios && git pull && experiments/2026-12-22_florida-statewide/run.sh go
 
-3. FVSsn: if fvs/bin/FVSsn is not there (gitignored, built per machine), build it with
-   weekly-artifact/2026-08-31/README.md, "Exact commands", step 1.
+`go` does everything:
+   - links fvs/bin and data/runs/fl_v4_statewide_timberland from a sibling worktree
+     (../artemis-model-*) when this one lacks them; otherwise copies the LETO run from R2
+     (rclone remote r2) and builds FVSsn (needs gfortran: sudo apt install gfortran)
+   - checks the run folder (prints units, acres, counties and the layout)
+   - starts library, schedule, outputs, scenarios and compare in the background
 
-4. Run (check prints units, acres and counties first):
-   experiments/2026-12-22_florida-statewide/run.sh check
-   nohup experiments/2026-12-22_florida-statewide/run.sh library schedule outputs scenarios compare \
-     > fl_statewide.log 2>&1 &
-   Settings by env: WORKERS (default CPUs-2), RESTARTS (11), LEVELS ("very_low very_high"),
-   COST_FORM (default projection.yaml's). Every stage resumes if stopped.
+Watch it:  tail -f fl_statewide.log
+Stopped?   Run the same command again; every stage resumes.
+
+Settings by env: WORKERS (default CPUs-2), RESTARTS (11), LEVELS ("very_low very_high"),
+COST_FORM (default projection.yaml's), RUN, FVSSN_BIN, TARGETS.
 
 Results:
    data/runs/fl_v4_statewide_timberland/plan.csv.gz and outputs/ (COG maps per timestep, figures)

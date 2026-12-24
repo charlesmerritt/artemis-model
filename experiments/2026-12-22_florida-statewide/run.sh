@@ -2,9 +2,15 @@
 # Florida, statewide: the trajectory library, the survey-unit schedule, the outputs and the
 # harvest-level scenarios, on the statewide LETO run built from the v4 raster repair.
 #
+#   experiments/2026-12-22_florida-statewide/run.sh go     # the one command to start it all
 #   experiments/2026-12-22_florida-statewide/run.sh [stage ...]
 #
-# Stages, in order (default: all): check library schedule outputs scenarios compare.
+# `go` runs setup and check, then starts every remaining stage in the background, logging
+# to fl_statewide.log in the repository root (watch it with `tail -f fl_statewide.log`).
+#
+# Stages, in order (default: all): setup check library schedule outputs scenarios compare.
+# `setup` links fvs/bin and the LETO run from a sibling worktree (../artemis-model-*) when
+# this checkout lacks them, else copies the LETO run from R2 and builds FVSsn.
 # Every stage resumes: `library` from its FVS checkpoints, `schedule` per survey unit from
 # each unit's summary hashes, so rerunning after a stop picks up where it left off.
 #
@@ -21,7 +27,8 @@
 # The base run is the reference level. A scenario reuses the base library: no FVS runs.
 set -euo pipefail
 
-cd "$(dirname "$0")/../.."
+SELF="$(realpath "$0")"
+cd "$(dirname "$SELF")/../.."
 RUN=${RUN:-data/runs/fl_v4_statewide_timberland}
 FVSSN_BIN=${FVSSN_BIN:-$PWD/fvs/bin/FVSsn}
 WORKERS=${WORKERS:-$(( $(nproc) > 3 ? $(nproc) - 2 : 1 ))}
@@ -33,8 +40,58 @@ COST=()
 export FVSSN_BIN
 
 STAGES=("$@")
-[[ ${#STAGES[@]} -eq 0 ]] && STAGES=(check library schedule outputs scenarios compare)
+[[ ${#STAGES[@]} -eq 0 ]] && STAGES=(setup check library schedule outputs scenarios compare)
 log() { printf '\n[%s] %s\n' "$(date '+%F %T')" "$*"; }
+R2_RUN="r2:artemis-r2/data/Artemis_data/runs/$(basename "$RUN")"   # data/index.md: <repo>/data -> Artemis_data/
+
+link_from_sibling() {   # $1 repo-relative path; links the first sibling worktree's copy
+  local p=$1 d
+  [[ -e "$p" ]] && { echo "have $p"; return 0; }
+  for d in ../artemis-model-* ../artemis-model; do
+    if [[ -e "$d/$p" ]]; then
+      mkdir -p "$(dirname "$p")"
+      ln -s "$(realpath "$d/$p")" "$p"
+      echo "linked $p from $d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+build_fvssn() {
+  command -v gfortran >/dev/null || { echo "FVSsn needs gfortran first: sudo apt install gfortran"; exit 1; }
+  log "building FVSsn (weekly-artifact/2026-08-31/README.md)"
+  [[ -d fvs/src ]] || git clone --depth 1 https://github.com/USDAForestService/ForestVegetationSimulator.git fvs/src
+  git -C fvs/src submodule update --init --depth 1 volume/NVEL
+  sed -i 's/FVSbc_sourceList.txt/FVSsn_sourceList.txt/' fvs/src/bin/CMakeLists.txt
+  sed -i 's/-ffpe-trap=invalid,zero,underflow,overflow,denormal/-ffpe-trap=invalid,zero,overflow/' fvs/src/bin/makefile
+  make -C fvs/src/bin FVSsn -j"$WORKERS"
+  mkdir -p fvs/bin && cp fvs/src/bin/FVSsn fvs/src/bin/FVSsn.so fvs/bin/
+}
+
+setup() {
+  log "setup"
+  uv sync --frozen --quiet
+  if [[ "$FVSSN_BIN" == "$PWD/fvs/bin/FVSsn" ]]; then
+    link_from_sibling fvs/bin || build_fvssn
+  fi
+  if ! link_from_sibling "$RUN"; then
+    rclone listremotes 2>/dev/null | grep -qx 'r2:' \
+      || { echo "No $RUN nearby and no rclone remote r2: to copy it from"; exit 1; }
+    log "copying $R2_RUN (rclone)"
+    rclone copy "$R2_RUN" "$RUN" --progress
+  fi
+}
+
+go() {
+  setup
+  check
+  local rest=(library schedule outputs scenarios compare)
+  nohup "$SELF" "${rest[@]}" > fl_statewide.log 2>&1 &
+  log "started in the background (pid $!): ${rest[*]}"
+  echo "Watch it:  tail -f $PWD/fl_statewide.log"
+  echo "If it stops, run the same command again; every stage resumes."
+}
 
 check() {
   log "check: $RUN"
@@ -101,7 +158,7 @@ compare() {
 
 for stage in "${STAGES[@]}"; do
   case "$stage" in
-    check|library|schedule|outputs|scenarios|compare) "$stage" ;;
+    go|setup|check|library|schedule|outputs|scenarios|compare) "$stage" ;;
     *) echo "unknown stage: $stage"; exit 2 ;;
   esac
 done
