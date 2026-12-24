@@ -1,0 +1,22 @@
+# geepipe overlay for statewide Obata (pipeline/s1_initial_state/obata_scenes.py): passed to
+# `geepipe disturbance --path P --row R --snap-treemap --config-overlay <this file>` for every
+# scene a region needs. geepipe deep-merges it over its own pipeline.yaml.
+#
+# The p17r39-2010-2023 overlay of FL5's release, with path and row left to the command line:
+# 2007-2025 imagery dates disturbances 2010-2023, and Landsat 8 runs to 2025 with the 99%
+# scene cloud filter L5/L7 use (at 0.5% too few L8 scenes remain for a 3-year moving average).
+#
+# Reference image (geepipe D-IFZ-7/8, its commit 574fb56 or later): only p17r39 has a < 1%
+# cloud image in the April-August sample windows, so the scene limit is lifted. The reference
+# is the least-cloudy image in the window keeping 500 of the 1,000 forest points unmasked,
+# else the same months a year or two away. p17r39 keeps its released reference images.
+disturbance:
+  start: "2007-01-01"
+  end: "2025-12-31"
+  dist_filter: ["1984-06-01", "2025-12-31"]
+  ifz: {min_reference_samples: 500}
+  sensors:
+    L5: {sample_cloud_cover_lt: 100}
+    L7: {sample_cloud_cover_lt: 100}
+    L8: {start: "2013-05-01", end: "2025-12-31", cloud_cover_lt: 99,
+         sample_start: "2014-04-01", sample_end: "2014-08-31", sample_cloud_cover_lt: 100}
