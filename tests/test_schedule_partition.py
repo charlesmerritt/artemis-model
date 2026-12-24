@@ -112,41 +112,6 @@ def test_each_unit_writes_its_own_plan_and_the_merge_writes_the_state(tmp_path):
     assert summary["per_unit"]["1"]["peak_pss_bytes"] >= 0
 
 
-def test_rerunning_one_unit_alone_reproduces_its_plan_exactly(tmp_path):
-    _run_dir(tmp_path)
-    targets = _targets(tmp_path)
-    _schedule(tmp_path, targets)
-    first = (tmp_path / "schedule" / "1" / "plan.csv.gz").read_bytes()
-    (tmp_path / "schedule" / "1" / "summary.json").unlink()     # force a rerun of unit 1
-    _schedule(tmp_path, targets, "--unit", "1")
-    assert (tmp_path / "schedule" / "1" / "plan.csv.gz").read_bytes() == first
-
-
-def test_a_unit_done_under_the_same_config_is_skipped(tmp_path, caplog):
-    _run_dir(tmp_path)
-    targets = _targets(tmp_path)
-    _schedule(tmp_path, targets, "--unit", "2")
-    with caplog.at_level("INFO"):
-        _schedule(tmp_path, targets, "--unit", "2")
-    assert "already done" in caplog.text
-
-
-def test_a_county_with_stands_but_no_target_row_stops_the_run(tmp_path):
-    _run_dir(tmp_path)
-    targets = _targets(tmp_path)
-    t = tn.load_targets(targets)
-    t[t["county_fips"] != "12023"].to_csv(targets, index=False)
-    with pytest.raises(ValueError, match="12023"):
-        _schedule(tmp_path, targets)
-
-
-def test_a_federal_stand_without_the_split_stops_the_run(tmp_path):
-    _run_dir(tmp_path)
-    (tmp_path / "tpo_owner_groups.csv").unlink()
-    with pytest.raises(ValueError, match="12005-2"):
-        _schedule(tmp_path, _targets(tmp_path))
-
-
 # ── the area: whole units run, the counties asked for are reported (ADR 0010) ──────────
 
 
@@ -251,3 +216,41 @@ def test_merging_with_nothing_scheduled_says_so(tmp_path):
     _run_dir(tmp_path)
     with pytest.raises(SystemExit, match="no survey unit is scheduled"):
         run.main(["schedule-merge", str(tmp_path)])
+
+
+# ── resume and refusals ───────────────────────────────────────────────────────────────
+
+
+def test_rerunning_one_unit_alone_reproduces_its_plan_exactly(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    _schedule(tmp_path, targets)
+    first = (tmp_path / "schedule" / "1" / "plan.csv.gz").read_bytes()
+    (tmp_path / "schedule" / "1" / "summary.json").unlink()     # force a rerun of unit 1
+    _schedule(tmp_path, targets, "--unit", "1")
+    assert (tmp_path / "schedule" / "1" / "plan.csv.gz").read_bytes() == first
+
+
+def test_a_unit_done_under_the_same_config_is_skipped(tmp_path, caplog):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    _schedule(tmp_path, targets, "--unit", "2")
+    with caplog.at_level("INFO"):
+        _schedule(tmp_path, targets, "--unit", "2")
+    assert "already done" in caplog.text
+
+
+def test_a_county_with_stands_but_no_target_row_stops_the_run(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    t = tn.load_targets(targets)
+    t[t["county_fips"] != "12023"].to_csv(targets, index=False)
+    with pytest.raises(ValueError, match="12023"):
+        _schedule(tmp_path, targets)
+
+
+def test_a_federal_stand_without_the_split_stops_the_run(tmp_path):
+    _run_dir(tmp_path)
+    (tmp_path / "tpo_owner_groups.csv").unlink()
+    with pytest.raises(ValueError, match="12005-2"):
+        _schedule(tmp_path, _targets(tmp_path))
