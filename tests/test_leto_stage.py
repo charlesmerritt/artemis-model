@@ -16,7 +16,6 @@ import hashlib
 import json
 import shutil
 import sqlite3
-import stat
 
 import geopandas as gpd
 import numpy as np
@@ -58,6 +57,7 @@ from pipeline.run import InventoryLayout, LayoutMismatch, main, read_stands
 from pipeline.s1_initial_state.add_back_ids import VAT_COLUMNS
 from pipeline.s1_initial_state.run_counties import NoCountiesInManifest, UnknownCounty
 from pipeline.spatial_ref import project_crs
+from tests.test_run import working_fvs
 
 NODATA = 4294967295
 HARRIS_NODATA = 15
@@ -1172,11 +1172,9 @@ def test_main_leto_defaults_to_the_declared_sources_under_a_data_root(world, tmp
 def test_a_leto_run_folder_feeds_the_library_stage(world, tmp_path):
     """The chain: ``leto`` then ``library`` with a fake FVS binary, every keyfile on a stand it wrote."""
     _run(world)
-    fake = tmp_path / "FVSsn"
-    fake.write_text("#!/bin/sh\nexit 2\n")
-    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    fake = working_fvs(tmp_path)
 
-    main(["library", str(world["run_dir"]), "--workers", "1", "--fvs-bin", str(fake)])
+    main(["library", str(world["run_dir"]), "--workers", "4", "--fvs-bin", str(fake)])
 
     library = pd.read_csv(world["run_dir"] / "library.csv", dtype={"PLT_CN": str, "unit_id": str})
     assert set(library["unit_id"]) == set(_stands(world)["unit_id"])
@@ -1391,11 +1389,9 @@ def test_main_leto_layout_reads_the_species_crosswalk(world, tmp_path, two_units
 def test_library_layout_leto_runs_on_a_leto_layout_run_folder(world, tmp_path):
     """The chain: ``leto --layout leto`` then ``library --layout leto`` with a fake FVS binary."""
     _run_leto(world)
-    fake = tmp_path / "FVSsn"
-    fake.write_text("#!/bin/sh\nexit 2\n")
-    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    fake = working_fvs(tmp_path)
 
-    main(["library", str(world["run_dir"]), "--layout", "leto", "--workers", "1",
+    main(["library", str(world["run_dir"]), "--layout", "leto", "--workers", "4",
           "--fvs-bin", str(fake)])
 
     library = pd.read_csv(world["run_dir"] / "library.csv", dtype={"PLT_CN": str, "unit_id": str})

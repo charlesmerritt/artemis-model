@@ -69,7 +69,7 @@ def test_read_stands_keeps_control_numbers_exact(tmp_path):
 def test_the_library_stage_writes_the_library_and_records_failed_runs(tmp_path):
     _stands().to_csv(tmp_path / run.STANDS, index=False)
     _write_plot_inventory(tmp_path, diameter=6.0)
-    fake = _fvs(tmp_path, fails_on="1234567890123456789")
+    fake = working_fvs(tmp_path, fails_on="1234567890123456789")
 
     run.main(["library", str(tmp_path), "--workers", "1", "--fvs-bin", str(fake)])
 
@@ -115,7 +115,7 @@ def _write_plot_inventory(d, diameter):
                         [("1234567890123456789", 8.0), ("2", diameter)])
 
 
-def _fvs(d, fails_on="no keyfile says this"):
+def working_fvs(d, fails_on="no keyfile says this"):
     """A stand-in FVSsn that writes a complete summary, but stops on keyfiles naming ``fails_on``."""
     fake = d / "FVSsn"
     fake.write_text(f"""#!/usr/bin/env python3
@@ -142,7 +142,7 @@ def _failing_fvs(d):
 
 def test_rebuilding_the_inventory_gives_only_the_changed_plots_new_fvs_runs(tmp_path):
     _stands().to_csv(tmp_path / run.STANDS, index=False)
-    fake = _fvs(tmp_path)
+    fake = working_fvs(tmp_path)
 
     def run_hashes():
         run.main(["library", str(tmp_path), "--workers", "1", "--fvs-bin", str(fake)])
