@@ -3,7 +3,9 @@
 Status: **adopted** (2026-11-19; drafted 2026-11-16). Tracked as GitHub issues (see §8). Extends `pipeline/s3_management/annealer.py`;
 it does not replace it. **Amendment A (§0) adopted 2026-11-30** by the architect, with these
 decisions: targets from the NRUM download on R2 (not the online tool), period `2013_2024`,
-`#183` before the statewide run, `#187` deferred. Built as `pipeline/schedule_partition.py`
+`#183` before the statewide run, `#187` deferred. **Amended 2026-12-24** (ADR 0010): the default
+period is `2022`, and `schedule` finds its targets from the run's counties, runs whole survey units
+and merges them itself. Built as `pipeline/schedule_partition.py`
 (`schedule --partition survey_unit`, `schedule-merge`), `pipeline/s3_management/tpo_nrum.py`
 (`config/tpo_targets_fl.csv`) and `pipeline/s3_management/federal_split.py`.
 
@@ -11,7 +13,8 @@ decisions: targets from the NRUM download on R2 (not the online tool), period `2
 
 As built:
 
-- `--partition none|survey_unit`; the target table has rows at three `level`s: `county`
+- `--partition survey_unit|none`, survey units by default since ADR 0010 and `none` only for the
+  published five-county plan; the target table has rows at three `level`s: `county`
   (all owners), `survey_unit` (per owner group) and `state` (per owner group, reconciliation
   only). Each county row also carries its `unitcd`, from FIADB `COUNTY`. The check passed:
   in 2013 and 2022, each unit has exactly one NRUM owner-share vector.
@@ -214,9 +217,12 @@ data dictionary, `SOURCE.md` and `SHA256SUMS`.
    - 2022 is atypical: 0.88 of the 2013–2024 mean for the five counties, from 0.68 (Columbia)
      to 1.12 (Baker). A 2022-only target would ask Columbia for a third less than its recent
      normal.
-   - Default: `2013_2024`, as `config/projection.yaml` already sets. Keep `2022` as a named
-     scenario, and require a period to be named: the scheduler must never pick one silently
-     (it already enforces that).
+   - Default at adoption: `2013_2024`, with `2022` kept as a named scenario.
+   - **Changed 2026-12-24 by the architect (ADR 0010): the default is `2022`**
+     (`state_target_period` in `config/projection.yaml`), and `2013_2024` is
+     `--target-period 2013_2024`. The run logs its period and records it in `summary.json`.
+     Against the average, 2022 asks Florida for 9% less in all: Northeast -6%, Northwest -16%,
+     Central +44%, South -62%.
    - Averaging over years matters more as cells get smaller, since a county x owner group cell
      varies more than either total.
 3. **Does "Other public" include non-NF federal land?** It probably does. Statewide this stops

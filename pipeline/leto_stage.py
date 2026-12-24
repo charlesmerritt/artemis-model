@@ -1,10 +1,11 @@
 """The ``leto`` stage: a raster-repair run's counties to management units and ``stands.csv``.
 
-    uv run python main.py leto <run_dir> --repair <raster run> [--county FIPS ...] [--workers N]
-                               [--region-dir <dir>] [--layout plot|leto] [--species-crosswalk <xls>]
+    uv run python main.py leto <run_dir> --repair <raster run> (--county FIPS ... | --state FIPS)
+                               [--workers N] [--region-dir <dir>] [--layout plot|leto] [--species-crosswalk <xls>]
 
-Without ``--county`` it runs every county the raster run's ``manifest.json`` lists
-(:class:`~pipeline.s1_initial_state.run_counties.NoCountiesInManifest` when it lists none). Each county is its own job
+The command builds the whole FIA survey units of the counties asked for and records those asked
+for as ``leto.json``'s ``report_counties`` (`pipeline.run_area`, ADR 0010); :func:`run_leto`
+builds exactly the counties it is given. Each county is its own job
 (:func:`run_county`), ``--workers`` at a time in separate processes; a county's outputs do not
 depend on which process ran it, so a parallel run's files equal a serial run's.
 
@@ -171,6 +172,7 @@ from pipeline.timberland import Timber, TimberlandPolicy
 from pipeline.harvest_eligibility import usable_stand_age
 from pipeline.ids import as_id_series, read_id_csv
 from pipeline.leto_riparian import SQUARE_METERS_PER_ACRE, BufferRules
+from pipeline.run_area import REPORT
 from pipeline.run import FVS_DATA, LETO_RECORD, STAND_COLUMNS, STANDS, InventoryLayout
 from pipeline.s1_initial_state.add_back_ids import (
     EXTENSION_ID_COLUMNS,
@@ -1408,11 +1410,13 @@ def _restale(previous: dict[str, dict], requested: set[str], planner: _Planner) 
 
 
 def run_leto(run_dir: Path, *, repair: Path, vat: pd.DataFrame, counties: Path,
-             fips: Sequence[str] | None = None, region_dir: Path | None = None,
+             fips: Sequence[str] | None = None, report: Sequence[str] | None = None, region_dir: Path | None = None,
              settings: LetoSettings | None = None, workers: int = 1,
              layout: InventoryLayout = InventoryLayout.PLOT,
              species_lookup: Mapping[str, str] | None = None) -> LetoRun:
     """Run the counties ``fips`` of ``repair`` (default: every one its manifest lists) into ``run_dir``.
+
+    ``report``, the counties later stages report, is recorded and changes nothing here.
 
     ``vat`` is TreeMap's value table (:func:`add_back_ids.read_vat`) and ``counties`` the county
     layer. ``region_dir`` defaults to each region's configured inputs, ``settings`` to each
@@ -1441,6 +1445,7 @@ def run_leto(run_dir: Path, *, repair: Path, vat: pd.DataFrame, counties: Path,
             todo.append(job)
     record = {
         "stage": "leto", "layout": layout.value,
+        **({} if report is None else {REPORT: sorted(report)}),
         "repair": {"path": str(repair.resolve()), "young_plots": (repair / YOUNG_PLOTS).is_dir(),
                    "manifest_sha256": planner.shared["repair_manifest"]},
         "regions": {name: {"settings": s.record(), **inputs.record()}
