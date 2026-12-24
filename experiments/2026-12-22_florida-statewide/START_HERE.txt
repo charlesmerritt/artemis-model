@@ -5,11 +5,15 @@ In your worktree of the scenario-harvest-levels branch:
    cd ~/Projects/work/artemis-scenarios && git pull origin scenario-harvest-levels && experiments/2026-12-22_florida-statewide/run.sh go
 
 `go` does everything:
-   - links fvs/bin and data/runs/fl_v4_statewide_timberland from a sibling worktree
-     (../artemis-model-*) when this one lacks them; otherwise copies the LETO run from R2
-     (rclone remote r2) and builds FVSsn (needs gfortran: sudo apt install gfortran)
-   - checks the run folder (prints units, acres, counties, the layout, and whether the FVS
-     library and the federal split are done)
+   - links .env (the R2 keys, RCLONE_CONFIG_R2_*), fvs/bin and
+     data/runs/fl_v4_statewide_timberland from a sibling worktree (../artemis-model-*) when
+     this one lacks them; otherwise copies the LETO run from R2 and builds FVSsn (needs
+     gfortran: sudo apt install gfortran). Every stage loads .env, so inputs the drive lacks,
+     such as the USFS boundary and the county layer, come from R2 (config/data_paths.yaml).
+   - checks the run folder (prints units, acres, counties, the layout, whether the FVS
+     library and the federal split are done, and whether R2 answers). It stops before
+     anything starts if the split needs R2 and R2 can't be used, and says why: rclone
+     missing, no keys, keys refused, or R2 unreachable.
    - starts library (skipped once built), split (federal units to Federal (NF) or Other
      public; reads the USFS boundary from /mnt/d or R2), schedule, outputs, scenarios and
      compare in the background

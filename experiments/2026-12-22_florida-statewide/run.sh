@@ -9,8 +9,10 @@
 # to fl_statewide.log in the repository root (watch it with `tail -f fl_statewide.log`).
 #
 # Stages, in order (default: all): setup check library split schedule outputs scenarios compare.
-# `setup` links fvs/bin and the LETO run from a sibling worktree (../artemis-model-*) when
-# this checkout lacks them, else copies the LETO run from R2 and builds FVSsn. `library` is
+# `setup` links .env (the R2 keys), fvs/bin and the LETO run from a sibling worktree
+# (../artemis-model-*) when this checkout lacks them, else copies the LETO run from R2 and
+# builds FVSsn. Every stage exports .env's RCLONE_CONFIG_R2_* keys (never printed), so the
+# boundary and county layer come from R2 (config/data_paths.yaml) when the drive lacks them. `library` is
 # skipped once its FVS runs are all folded in (FORCE_LIBRARY=1 reruns it). `split` writes
 # tpo_owner_groups.csv (federal units to Federal (NF) or Other public, #183), which the
 # scheduler needs; it is skipped once the file exists (FORCE_SPLIT=1 remakes it).
@@ -43,6 +45,12 @@ COST=()
 [[ -n "${COST_FORM:-}" ]] && COST=(--cost-form "$COST_FORM")
 export FVSSN_BIN
 
+load_env() {   # export .env's R2 keys for rclone and data_access; nothing is printed
+  [[ -f .env ]] || return 0
+  set -a; . ./.env; set +a
+}
+load_env
+
 STAGES=("$@")
 [[ ${#STAGES[@]} -eq 0 ]] && STAGES=(setup check library split schedule outputs scenarios compare)
 log() { printf '\n[%s] %s\n' "$(date '+%F %T')" "$*"; }
@@ -66,6 +74,39 @@ for cand in (p, da.cache_path(p)):
 else:
     print("r2" if da.r2_available() and da.exists(p) else "missing")
 PY
+}
+
+link_env() {   # a sibling's .env, the first that holds the R2 keys
+  [[ -e .env ]] && { echo "have .env"; return 0; }
+  local d
+  for d in ../artemis-model-* ../artemis-model; do
+    if [[ -f "$d/.env" ]] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?RCLONE_CONFIG_R2_ACCESS_KEY_ID=' "$d/.env"; then
+      ln -s "$(realpath "$d/.env")" .env
+      echo "linked .env (R2 keys) from $d"
+      return 0
+    fi
+  done
+  echo "no .env with R2 keys here or in ../artemis-model-*"
+}
+
+# "ok", or why R2 can't be used: rclone missing, no keys, or the bucket refused or unreachable.
+r2_status() {
+  command -v rclone >/dev/null || { echo "rclone is not installed"; return; }
+  if [[ -z "${RCLONE_CONFIG_R2_ACCESS_KEY_ID:-}" || -z "${RCLONE_CONFIG_R2_SECRET_ACCESS_KEY:-}" \
+        || -z "${RCLONE_CONFIG_R2_ENDPOINT:-}" ]] && ! rclone listremotes 2>/dev/null | grep -qx 'r2:'; then
+    echo "no R2 keys: no .env with RCLONE_CONFIG_R2_* here or in ../artemis-model-*, and no r2 remote in rclone.conf"
+    return
+  fi
+  local err
+  if err=$(timeout 60 rclone lsf --max-depth 1 "r2:artemis-r2/data/sources/boundaries/" 2>&1 >/dev/null); then
+    echo ok
+  elif grep -qiE "didn't find section|not found in config" <<<"$err"; then
+    echo "the r2 remote is not defined: .env needs RCLONE_CONFIG_R2_TYPE and _PROVIDER too"
+  elif grep -qiE "AccessDenied|InvalidAccessKeyId|SignatureDoesNotMatch|403|401" <<<"$err"; then
+    echo "R2 refused the keys in .env"
+  else
+    echo "R2 could not be reached (rclone lsf on artemis-r2 failed)"
+  fi
 }
 
 link_from_sibling() {   # $1 repo-relative path; links the first sibling worktree's copy
@@ -95,6 +136,8 @@ build_fvssn() {
 
 setup() {
   log "setup"
+  link_env
+  load_env
   uv sync --frozen --quiet
   if [[ "$FVSSN_BIN" == "$PWD/fvs/bin/FVSsn" ]]; then
     link_from_sibling fvs/bin || build_fvssn
@@ -152,6 +195,9 @@ else:
 if (r / "tpo_owner_groups.csv").exists():
     print("federal split: done (tpo_owner_groups.csv)")
 PY
+  local r2
+  r2=$(r2_status)
+  if [[ "$r2" == ok ]]; then echo "R2: ok (artemis-r2 answers)"; else echo "R2: $r2"; fi
   if [[ ! -f "$RUN/tpo_owner_groups.csv" ]]; then
     local b
     if [[ -n "${BOUNDARY:-}" ]]; then
@@ -160,9 +206,16 @@ PY
       b=$(input_status usfs_admin gdb)
     fi
     if [[ "$b" == missing ]]; then
-      echo "federal split: NOT READY. The USFS boundary is not on /mnt/d, in data/r2_cache/, or on R2."
-      echo "  Put BdyAdm_LSRS_AdministrativeForest.gdb in data/r2_cache/, or rerun with"
-      echo "  BOUNDARY=/path/to/BdyAdm_LSRS_AdministrativeForest.gdb before the command."
+      echo "federal split: NOT READY. The USFS boundary is at"
+      echo "  r2:artemis-r2/data/sources/boundaries/BdyAdm_LSRS_AdministrativeForest.gdb,"
+      echo "  but R2 can't be used here: $r2."
+      case "$r2" in
+        rclone*)    echo "  Fix: install rclone (sudo apt install rclone), then run the same command." ;;
+        "no R2"*)   echo "  Fix: put the R2 keys (RCLONE_CONFIG_R2_*) in this checkout's .env, then run the same command." ;;
+        *defined*)  echo "  Fix: add RCLONE_CONFIG_R2_TYPE=s3 and RCLONE_CONFIG_R2_PROVIDER=Cloudflare to .env." ;;
+        *refused*)  echo "  Fix: the keys in .env are wrong or expired; replace them, then run the same command." ;;
+        *)          echo "  Fix: check the network and RCLONE_CONFIG_R2_ENDPOINT in .env, then run the same command." ;;
+      esac
       exit 1
     fi
     echo "federal split: the split stage will make it; USFS boundary $b"
@@ -170,8 +223,8 @@ PY
   local c
   c=$(input_status counties p010g_shp)
   if [[ "$c" == missing ]]; then
-    echo "county layer: not found, so outputs will skip the presentation figures (maps and tables still made)."
-    echo "  Add them later: put county_p010g.shp_nt00934/ in data/r2_cache/ and run: run.sh outputs"
+    echo "county layer: not reachable (R2: $r2), so outputs will skip the presentation figures."
+    echo "  The maps and tables are still made. Once R2 works, run.sh outputs adds the figures."
   else
     echo "county layer: $c"
   fi
