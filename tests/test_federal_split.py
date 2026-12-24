@@ -56,3 +56,48 @@ def test_a_federal_stand_the_split_missed_stops_the_run():
     stands = pd.DataFrame({"unit_id": ["a"], "owner_class": ["federal"]})
     with pytest.raises(ValueError, match="a"):
         fs.apply_overrides(stands, pd.DataFrame({"unit_id": [], "tpo_owner_group": []}))
+
+
+def test_overlapping_boundary_features_count_once():
+    nf = gpd.GeoDataFrame({"FORESTNAME": ["a", "b"]},
+                          geometry=[box(0, 0, 100, 100), box(50, 0, 150, 100)], crs=CRS)
+    u = units([("a", 6, box(40, 0, 60, 10)),     # inside both: share 1, not 2
+               ("b", 6, box(140, 0, 160, 10))])  # half inside the second
+    out = fs.split_federal(u, nf).set_index("unit_id")
+    assert out.loc["a", "nf_share"] == pytest.approx(1.0)
+    assert out.loc["b", "nf_share"] == pytest.approx(0.5)
+    assert out.loc["b", "tpo_owner_group"] == "Federal (NF)"
+
+
+def test_a_unit_crossing_two_forest_parts_sums_both():
+    nf = gpd.GeoDataFrame({"FORESTNAME": ["a", "b"]},
+                          geometry=[box(0, 0, 10, 10), box(20, 0, 30, 10)], crs=CRS)
+    u = units([("a", 6, box(5, 0, 25, 10))])     # 5 + 5 of 20 inside
+    assert fs.split_federal(u, nf)["nf_share"].iloc[0] == pytest.approx(0.5)
+
+
+def test_no_boundary_routes_every_federal_unit_to_other_public():
+    u = units([("a", 6, box(10, 10, 20, 20))])
+    out = fs.split_federal(u, NF.iloc[0:0])
+    assert out["tpo_owner_group"].tolist() == ["Other public"]
+
+
+@pytest.mark.parametrize("boundary_crs", ["EPSG:4269", "EPSG:3857", "EPSG:5070"])
+def test_the_cli_reads_the_boundary_in_its_own_crs(tmp_path, boundary_crs):
+    # Units near Liberty County, FL, in the project CRS; the forest covers unit "nf".
+    x0, y0 = 950_000.0, 800_000.0
+    run = tmp_path / "run"
+    run.mkdir()
+    u = units([("nf", 6, box(x0, y0, x0 + 300, y0 + 300)),
+               ("off", 6, box(x0 + 5_000, y0, x0 + 5_300, y0 + 300)),
+               ("fam", 3, box(x0, y0 + 5_000, x0 + 300, y0 + 5_300))]).assign(Acres=22.2)
+    u.to_file(run / "management_units.gpkg", layer="units", driver="GPKG")
+    forest = gpd.GeoDataFrame({"FORESTNAME": ["Apalachicola"]},
+                              geometry=[box(x0 - 1_000, y0 - 1_000, x0 + 1_000, y0 + 1_000)],
+                              crs=CRS).to_crs(boundary_crs)
+    forest.to_file(tmp_path / "forest.gpkg", driver="GPKG")
+    fs.main([str(run), "--boundary", str(tmp_path / "forest.gpkg")])
+    out = pd.read_csv(run / fs.OVERRIDES).set_index("unit_id")
+    assert sorted(out.index) == ["nf", "off"]
+    assert out.loc["nf", "tpo_owner_group"] == "Federal (NF)"
+    assert out.loc["off", "tpo_owner_group"] == "Other public"

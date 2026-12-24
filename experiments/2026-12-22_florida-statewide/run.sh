@@ -8,9 +8,12 @@
 # `go` runs setup and check, then starts every remaining stage in the background, logging
 # to fl_statewide.log in the repository root (watch it with `tail -f fl_statewide.log`).
 #
-# Stages, in order (default: all): setup check library schedule outputs scenarios compare.
+# Stages, in order (default: all): setup check library split schedule outputs scenarios compare.
 # `setup` links fvs/bin and the LETO run from a sibling worktree (../artemis-model-*) when
-# this checkout lacks them, else copies the LETO run from R2 and builds FVSsn.
+# this checkout lacks them, else copies the LETO run from R2 and builds FVSsn. `library` is
+# skipped once its FVS runs are all folded in (FORCE_LIBRARY=1 reruns it). `split` writes
+# tpo_owner_groups.csv (federal units to Federal (NF) or Other public, #183), which the
+# scheduler needs; it is skipped once the file exists (FORCE_SPLIT=1 remakes it).
 # Every stage resumes: `library` from its FVS checkpoints, `schedule` per survey unit from
 # each unit's summary hashes, so rerunning after a stop picks up where it left off.
 #
@@ -23,6 +26,7 @@
 #   LEVELS     harvest levels to schedule besides the base run (config/scenarios.yaml)
 #              default "very_low very_high"
 #   TARGETS    the TPO target table default config/tpo_targets_fl.csv
+#   BOUNDARY   USFS boundary gdb   default: config/data_paths.yaml raw.usfs_admin, drive or R2
 #
 # The base run is the reference level. A scenario reuses the base library: no FVS runs.
 set -euo pipefail
@@ -40,7 +44,7 @@ COST=()
 export FVSSN_BIN
 
 STAGES=("$@")
-[[ ${#STAGES[@]} -eq 0 ]] && STAGES=(setup check library schedule outputs scenarios compare)
+[[ ${#STAGES[@]} -eq 0 ]] && STAGES=(setup check library split schedule outputs scenarios compare)
 log() { printf '\n[%s] %s\n' "$(date '+%F %T')" "$*"; }
 R2_RUN="r2:artemis-r2/data/Artemis_data/runs/$(basename "$RUN")"   # data/index.md: <repo>/data -> Artemis_data/
 
@@ -86,7 +90,7 @@ setup() {
 go() {
   setup
   check
-  local rest=(library schedule outputs scenarios compare)
+  local rest=(library split schedule outputs scenarios compare)
   nohup "$SELF" "${rest[@]}" > fl_statewide.log 2>&1 &
   log "started in the background (pid $!): ${rest[*]}"
   echo "Watch it:  tail -f $PWD/fl_statewide.log"
@@ -114,12 +118,39 @@ s = pd.read_csv(f"{run}/stands.csv", dtype={"unit_id": str, "PLT_CN": str, "coun
 print(f"{len(s):,} units, {s['acres'].sum():,.0f} ac, {s['county'].nunique()} counties")
 print(s.groupby("unit_class")["acres"].sum().round(0).to_string())
 print("layout:", json.load(open(f"{run}/leto.json")).get("layout"))
+from pathlib import Path
+r = Path(run)
+if (r / "fvs_cycles.csv.gz").exists() and not (r / "fvs_cycles.parts").exists():
+    print("FVS library: done, reused (FORCE_LIBRARY=1 reruns it)")
+else:
+    print("FVS library: to run")
+if (r / "tpo_owner_groups.csv").exists():
+    print("federal split: done (tpo_owner_groups.csv)")
+else:
+    from pipeline.data_access import data_paths, exists
+    gdb = data_paths()["raw"]["usfs_admin"]["gdb"]
+    where = "found" if exists(gdb) else "NOT FOUND on the drive or R2"
+    print(f"federal split: the split stage will make it; USFS boundary {where}")
 PY
 }
 
 library() {
+  if [[ -z "${FORCE_LIBRARY:-}" && -f "$RUN/library.csv" && -f "$RUN/fvs_cycles.csv.gz" \
+        && ! -d "$RUN/fvs_cycles.parts" ]]; then
+    log "library: already built, reusing its FVS runs (FORCE_LIBRARY=1 reruns it)"
+    return
+  fi
   log "library: $WORKERS workers"
   uv run python main.py library "$RUN" --workers "$WORKERS"
+}
+
+split() {
+  if [[ -z "${FORCE_SPLIT:-}" && -f "$RUN/tpo_owner_groups.csv" ]]; then
+    log "split: $RUN/tpo_owner_groups.csv already made"
+    return
+  fi
+  log "split: federal units to Federal (NF) or Other public"
+  uv run python -m pipeline.s3_management.federal_split "$RUN" ${BOUNDARY:+--boundary "$BOUNDARY"}
 }
 
 schedule_merge() {   # $1 run folder, $2 targets
@@ -158,7 +189,7 @@ compare() {
 
 for stage in "${STAGES[@]}"; do
   case "$stage" in
-    go|setup|check|library|schedule|outputs|scenarios|compare) "$stage" ;;
+    go|setup|check|library|split|schedule|outputs|scenarios|compare) "$stage" ;;
     *) echo "unknown stage: $stage"; exit 2 ;;
   esac
 done

@@ -8,8 +8,11 @@ In your worktree of the scenario-harvest-levels branch:
    - links fvs/bin and data/runs/fl_v4_statewide_timberland from a sibling worktree
      (../artemis-model-*) when this one lacks them; otherwise copies the LETO run from R2
      (rclone remote r2) and builds FVSsn (needs gfortran: sudo apt install gfortran)
-   - checks the run folder (prints units, acres, counties and the layout)
-   - starts library, schedule, outputs, scenarios and compare in the background
+   - checks the run folder (prints units, acres, counties, the layout, and whether the FVS
+     library and the federal split are done)
+   - starts library (skipped once built), split (federal units to Federal (NF) or Other
+     public; reads the USFS boundary from /mnt/d or R2), schedule, outputs, scenarios and
+     compare in the background
 
 Watch it:  tail -f fl_statewide.log
 Stopped?   Run the same command again; every stage resumes.
