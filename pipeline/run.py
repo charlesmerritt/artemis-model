@@ -1,13 +1,15 @@
 """
 The ARTEMIS runner: a run directory's stands, through the trajectory library, to a plan.
 
-    uv run python -m pipeline.run leto     <run_dir> --repair <raster run> [--county FIPS ...] [--workers N]
+    uv run python -m pipeline.run leto     <run_dir> --repair <raster run>
+                                           (--county FIPS ... | --state FIPS) [--workers N]
                                            [--layout plot|leto]
     uv run python -m pipeline.run library  <run_dir> [--workers N] [--layout plot|leto]
     uv run python -m pipeline.run schedule <run_dir> [--restarts N] [--workers N]
-                                           [--partition none|survey_unit --targets <csv>
-                                            [--unit U ...]] [--cost-form F]
-    uv run python -m pipeline.run schedule-merge <run_dir> --targets <csv>
+                                           [--target-period 2022|2013_2024] [--targets <csv>]
+                                           [--unit U ...] [--partition survey_unit|none]
+                                           [--cost-form F]
+    uv run python -m pipeline.run schedule-merge <run_dir> [--targets <csv>]
     uv run python -m pipeline.run outputs  <run_dir> [--rasters all|activity|vegetation|none]
                                                      [--qa full|tables|none] [--grid <raster>]
                                                      [--figures canonical|none]
@@ -31,9 +33,20 @@ The LETO layout reads the FVS species crosswalk (``--species-crosswalk``, defaul
 ``raw.fvs_species_crosswalk.xls``, fetched from R2 when the drive is not mounted).
 
 ``library`` enumerates every stand's regime-library options (`trajectory_library.OPEN_LIBRARY`)
-and runs the FVS keyfiles not yet cached. ``schedule`` selects one trajectory per stand against the TPO
-even-flow targets by simulated annealing (`pipeline.s3_management.annealer`), best of
-``--restarts``. ``outputs`` (`pipeline.outputs_stage`) joins the plan to its FVS cycles and the
+and runs the FVS keyfiles not yet cached. It stops with an error when FVS is missing or its
+first runs all fail; a few failed runs are a warning.
+
+**Area and targets** (`pipeline.run_area`, ADR 0010). There is no default area: ``leto`` takes
+``--county`` or ``--state``. A run holds whole FIA survey units, because TPO's owner-group
+targets are per unit, so asking for part of one builds all of it and the later stages report
+only the counties asked for. ``schedule`` finds the targets for the run's counties itself,
+2022's unless ``--target-period`` says otherwise, and stops when the run holds only part of a
+unit. It selects one trajectory per stand against them by simulated annealing
+(`pipeline.s3_management.annealer`), one survey unit at a time, best of ``--restarts``, and
+merges the units into ``plan.csv.gz`` (`pipeline.schedule_partition`). ``--unit`` schedules
+some units and leaves the merge to ``schedule-merge``.
+
+``outputs`` (`pipeline.outputs_stage`) joins the plan to its FVS cycles and the
 units layer: the per-unit, per-cycle trajectory table, an activity and a vegetation COG per
 timestep, and the ``qa/outputs/`` report, each part behind its own flag. ``fia-evalid``
 (`pipeline.fia_evalid`) fetches a state's FIA EVALID estimates into the committed table the
@@ -46,14 +59,18 @@ import argparse
 import json
 import logging
 import sqlite3
+import sys
 import time
 from enum import Enum
 from pathlib import Path
 
 import pandas as pd
 
+from pipeline import run_area
 from pipeline.ids import as_id_series
+from pipeline.run_area import AreaError
 from pipeline.s3_management import annealer
+from pipeline.s3_management.tpo_nrum import Period
 from pipeline.s4_fvs import trajectory_library as tl
 from pipeline.schedule_partition import Partition
 
@@ -71,6 +88,7 @@ LETO_RECORD = "leto.json"      # what the leto stage built the run folder from, 
 STAND_COLUMNS = ("unit_id", "PLT_CN", "county", "owner_class", "OWN_CODE", "FORTYPCD",
                  "forest_branch", "stand_age", "acres", "unit_class")
 ID_DTYPES = {"unit_id": str, "PLT_CN": str, "county_fips": str}   # FIPS keep a leading zero
+PILOT_STATE = "12"             # config/tpo_targets.yaml names counties only; they are Florida's
 COOLING = 0.98                 # 2026-09-28's converged setting, which every schedule since ran
 
 log = logging.getLogger("artemis")
@@ -117,6 +135,9 @@ def read_stands(run_dir: Path) -> pd.DataFrame:
 
 def build_library(run_dir: Path, workers: int, layout: InventoryLayout, fvs_bin: Path) -> None:
     check_layout(run_dir, layout)
+    paths = tl.RunPaths(work=run_dir, data_db=run_dir / FVS_DATA, fvs_bin=fvs_bin)
+    if not (paths.cycles.exists() or paths.parts.exists()):
+        tl.check_fvs_bin(fvs_bin)      # nothing cached: FVS is needed, so say so before the wait
     stands = read_stands(run_dir)
     with sqlite3.connect(run_dir / FVS_DATA) as con:
         trees = pd.read_sql(f"SELECT * FROM {layout.tables.tree}", con)
@@ -127,7 +148,6 @@ def build_library(run_dir: Path, workers: int, layout: InventoryLayout, fvs_bin:
                                inventory=inventory)
     lib.to_csv(run_dir / LIBRARY, index=False)
     plt_of = dict(zip(lib["run_hash"], lib["PLT_CN"]))
-    paths = tl.RunPaths(work=run_dir, data_db=run_dir / FVS_DATA, fvs_bin=fvs_bin)
     tl.run_fvs(keyfiles, plt_of, paths, workers)
 
 
@@ -139,13 +159,26 @@ def schedule_config(cooling: float, cost_form: str | None) -> dict:
     return cfg
 
 
+def check_pilot(stands: pd.DataFrame, targeted: set[str]) -> None:
+    """Stop unless ``stands`` are exactly the pilot counties ``targeted``, the only ones paired
+    with ``config/tpo_targets.yaml``."""
+    counties = set(stands["county"].map(annealer.tpo_county))
+    florida = ("county_fips" not in stands      # Georgia has a Baker, a Columbia and a Union too
+               or stands["county_fips"].str.startswith(PILOT_STATE).all())
+    if counties != targeted or not florida:
+        raise AreaError("--partition none only reproduces the five-county pilot's plan: its "
+                        f"targets are for {', '.join(sorted(targeted))} together\n"
+                        "  drop it, and schedule finds the targets for this run's counties")
+
+
 def schedule(run_dir: Path, restarts: int, workers: int, cooling: float,
              cost_form: str | None = None) -> dict:
     stands = read_stands(run_dir)
-    library = pd.read_csv(run_dir / LIBRARY, dtype=ID_DTYPES)
-    cycles = pd.read_csv(run_dir / CYCLES, dtype={"PLT_CN": str})
     cfg = schedule_config(cooling, cost_form)
     caps = annealer.tpo_caps(cfg["target_period"])
+    check_pilot(stands, set(caps["county"]))
+    library = pd.read_csv(run_dir / LIBRARY, dtype=ID_DTYPES)
+    cycles = pd.read_csv(run_dir / CYCLES, dtype={"PLT_CN": str})
 
     land, obj, greedy = annealer.build_landscape(stands, library, cycles, cfg, caps)
     del library, cycles   # the landscape holds what the search needs; don't fork them
@@ -195,11 +228,14 @@ def run_leto_stage(args: argparse.Namespace) -> None:
     from pipeline.leto_stage import run_leto
     from pipeline.s1_initial_state.add_back_ids import read_vat
 
+    from pipeline.s1_initial_state.run_counties import manifest_counties
+
+    area = run_area.leto_area(args.county, args.state, manifest_counties(args.repair))
     raw = data_paths()["raw"]
     vat = read_vat(args.vat or under_data_root(raw["treemap_2022"]["tif"] + ".vat.dbf", args.data_root))
     species = (species_lookup(args.species_crosswalk, args.data_root)
                if args.layout is InventoryLayout.LETO else None)
-    result = run_leto(args.run_dir, repair=args.repair, fips=args.county, vat=vat,
+    result = run_leto(args.run_dir, repair=args.repair, fips=area.run, report=area.report, vat=vat,
                       counties=args.counties or under_data_root(raw["counties"]["p010g_shp"],
                                                                 args.data_root),
                       region_dir=args.region_dir, workers=args.workers, layout=args.layout,
@@ -232,9 +268,12 @@ def main(argv: list[str] | None = None) -> None:
     leto.add_argument("run_dir", type=Path)
     leto.add_argument("--repair", type=Path, required=True,
                       help="a raster-repair run folder (and its young_plots/)")
-    leto.add_argument("--county", nargs="+", default=None, metavar="FIPS",
-                      help="5-digit county FIPS, e.g. 12125 12077; default: every county the "
-                           "raster run's manifest.json lists")
+    where = leto.add_mutually_exclusive_group()
+    where.add_argument("--county", nargs="+", default=None, metavar="FIPS",
+                       help="5-digit county FIPS, e.g. 12125 12077; their whole survey units "
+                            "run, and only these counties are reported")
+    where.add_argument("--state", default=None, metavar="FIPS",
+                       help="every county of a state, by 2-digit FIPS, e.g. 12")
     leto.add_argument("--workers", type=int, default=1, help="counties run at once")
     _layout_argument(leto, "--layout")
     leto.add_argument("--species-crosswalk", type=Path, default=None,
@@ -250,26 +289,34 @@ def main(argv: list[str] | None = None) -> None:
     leto.add_argument("--data-root", type=Path, default=None,
                       help="stands in for the drive in every default path, e.g. data/r2_cache")
 
-    sch = stages.add_parser("schedule", help="anneal one trajectory per stand")
+    sch = stages.add_parser("schedule", help="anneal one trajectory per stand against the TPO "
+                                             "targets of the run's counties")
     sch.add_argument("run_dir", type=Path)
     sch.add_argument("--restarts", type=int, default=11)
     sch.add_argument("--workers", type=int, default=11)
     sch.add_argument("--cooling", type=float, default=COOLING)
-    sch.add_argument("--partition", type=Partition, default=Partition.NONE,
-                     choices=list(Partition), metavar="{none,survey_unit}",
-                     help="one landscape (none, FL5's config/tpo_targets.yaml) or one per FIA "
-                          "survey unit against --targets (Amendment A)")
+    sch.add_argument("--target-period", type=Period, default=None, choices=list(Period),
+                     metavar="{" + ",".join(p.value for p in Period) + "}",
+                     help="the TPO survey years to match; default: harvest."
+                          "state_target_period in config/projection.yaml")
     sch.add_argument("--targets", type=Path, default=None,
-                     help="the tidy TPO target table, e.g. config/tpo_targets_fl.csv")
+                     help="another TPO target table, e.g. a scenario's; default: the committed "
+                          "one for the run's state, config/tpo_targets_<state>.csv")
     sch.add_argument("--unit", nargs="+", default=None, metavar="UNITCD",
-                     help="survey units to schedule; default: every unit with stands")
+                     help="schedule only these survey units and skip the merge; default: every "
+                          "unit in the run, merged")
+    sch.add_argument("--partition", type=Partition, default=Partition.SURVEY_UNIT,
+                     choices=list(Partition), metavar="{survey_unit,none}",
+                     help="survey_unit (default), or none: the five-county pilot's one "
+                          "landscape, to reproduce its published plan")
     sch.add_argument("--cost-form", default=None,
                      choices=[f.value for f in annealer.CostForm],
                      help="default: harvest_volume.cost_form in config/projection.yaml")
 
     mrg = stages.add_parser("schedule-merge", help="merge survey-unit plans into the state's")
     mrg.add_argument("run_dir", type=Path)
-    mrg.add_argument("--targets", type=Path, required=True)
+    mrg.add_argument("--targets", type=Path, default=None,
+                     help="default: the table the units were scheduled against")
 
     out = stages.add_parser("outputs", help="the plan's trajectory table, per-timestep maps and QA")
     out.add_argument("run_dir", type=Path)
@@ -300,7 +347,18 @@ def main(argv: list[str] | None = None) -> None:
                      help="default: config/fia_evalid_<state>.csv")
 
     args = parser.parse_args(argv)
+    if args.stage == "schedule" and args.partition is Partition.NONE and (
+            args.targets or args.unit or args.target_period):
+        sch.error("--partition none runs the pilot against its own targets: it takes no "
+                  "--targets, --target-period or --unit")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        run_stage(parser, args)
+    except (tl.FvsCannotRun, AreaError) as e:
+        sys.exit(f"error: {e}")
+
+
+def run_stage(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.stage == "leto":
         run_leto_stage(args)
     elif args.stage == "library":
@@ -321,15 +379,14 @@ def main(argv: list[str] | None = None) -> None:
                  fia_evalid.write_table(args.state, args.eval_grp, args.out))
     elif args.stage == "schedule-merge":
         from pipeline import schedule_partition as sp
-        from pipeline.s3_management.tpo_nrum import Period
-        sp.merge(args.run_dir, args.targets, Period(annealer.load_config()["target_period"]))
+        sp.merge(args.run_dir, args.targets)
     elif args.partition is Partition.SURVEY_UNIT:
         from pipeline import schedule_partition as sp
-        if args.targets is None:
-            parser.error("--partition survey_unit needs --targets")
-        sp.schedule_survey_units(args.run_dir, args.targets,
-                                 schedule_config(args.cooling, args.cost_form),
-                                 args.restarts, args.workers, args.unit)
+        cfg = schedule_config(args.cooling, args.cost_form)
+        cfg["target_period"] = (args.target_period.value if args.target_period
+                                else cfg["state_target_period"])
+        sp.schedule_survey_units(args.run_dir, args.targets, cfg, args.restarts, args.workers,
+                                 args.unit)
     else:
         schedule(args.run_dir, args.restarts, args.workers, args.cooling, args.cost_form)
 

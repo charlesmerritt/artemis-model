@@ -79,7 +79,7 @@ from rasterio import windows as rio_windows
 from rasterio.windows import Window
 from shapely.geometry import box
 
-from pipeline import qa_report
+from pipeline import qa_report, run_area
 from pipeline.ids import as_id_series
 from pipeline.leto_stage import COUNTY_DIR, PARENT_STANDS, UNITS_GPKG, UNITS_LAYER
 from pipeline.leto_riparian import SQUARE_METERS_PER_ACRE
@@ -372,8 +372,12 @@ def owner_targets(run_dir: Path) -> pd.DataFrame | None:
     if not path.exists():
         return None
     dev = pd.read_csv(path)
-    if "level" in dev:      # `schedule-merge`'s file: the state's owner-group rows
-        dev = dev[dev["level"] == "state_owner_group"]
+    if "level" in dev:      # `schedule`'s file: the state's owner-group rows, else its units'
+        rows = dev[dev["level"] == "state_owner_group"]
+        if rows.empty:      # none at all when only part of a unit is reported (ADR 0010)
+            rows = (dev[dev["level"] == "survey_unit_owner_group"]
+                    .groupby(["owner_group", "cycle"], as_index=False)["target_cuft"].sum())
+        dev = rows
     else:                   # one landscape's file
         dev = dev[dev["dimension"] == "owner_group"].rename(columns={"key": "owner_group"})
     return dev[["owner_group", "cycle", "target_cuft"]].reset_index(drop=True)
@@ -460,6 +464,9 @@ def planned_units(run_dir: Path, unit_ids: pd.Series) -> tuple[gpd.GeoDataFrame,
     layer = gpd.read_file(run_dir / UNITS_GPKG, layer=UNITS_LAYER)
     assert_project_crs(layer, str(run_dir / UNITS_GPKG))
     layer["unit_id"] = layer["unit_id"].astype("string").astype(object)
+    report = run_area.reported_counties(run_dir)
+    if report is not None:             # the rest of a survey unit is planned, not reported
+        layer = layer[layer["county_fips"].astype(str).isin(report)]
     missing = sorted(set(unit_ids) - set(layer["unit_id"]))
     if missing:
         raise UnitsMissingFromLayer(f"{len(missing)} planned units have no polygon in "

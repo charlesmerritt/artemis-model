@@ -494,6 +494,9 @@ def test_stitch_mosaics_the_counties_and_writes_their_tables_summary_and_manifes
 # ── the command line ────────────────────────────────────────────────────────────────────
 
 
+FL5 = ("12003", "12023", "12047", "12121", "12125")
+
+
 @pytest.fixture
 def cli(tmp_path, monkeypatch):
     """``main`` with the stages replaced by recorders, the region's inputs present."""
@@ -519,7 +522,9 @@ def cli(tmp_path, monkeypatch):
     monkeypatch.setattr(ci, "check_stitched", recorder("check", {"ok": True}))
     monkeypatch.setattr(ci, "compare_runs", recorder("compare", {"v4": {}}))
 
-    def run(*argv):
+    def run(*argv, area=("--counties", *FL5)):
+        area = () if {"--state", "--counties"} & set(argv) else area
+        argv = (*area, *argv)
         monkeypatch.setattr(sys, "argv", ["county_improvement", "--region-dir", str(region.dir),
                                           "--obata-tif", str(tmp_path / "obata.tif"),
                                           "--out-root", str(tmp_path / "out"), *argv])
@@ -573,6 +578,11 @@ def test_main_runs_a_states_counties_into_a_statewide_mosaic(cli):
 def test_main_takes_a_county_list_and_a_stitch_name(cli):
     calls = cli("--counties", "12121", "12125", "--stitch-name", "pair", "--stage", "stitch")
     assert calls[0][1][0] == ["12121", "12125"] and calls[0][1][3] == "pair"
+
+
+def test_main_has_no_default_area(cli):
+    with pytest.raises(SystemExit, match="name the area to repair"):
+        cli(area=())
 
 
 def test_main_compares_by_zone_when_the_region_has_zones(cli):

@@ -8,9 +8,16 @@ import pandas as pd
 import pytest
 
 from pipeline import run
+from pipeline.s3_management import annealer
 from pipeline.s4_fvs import trajectory_library as tl
 
 CUT = "pine_plantation_short_rotation"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_stand_lookups():
+    """The annealer's cache outlives a test's frames, and a new frame can reuse an old one's id (#126)."""
+    annealer._LOOKUPS.clear()
 
 
 def _stands():
@@ -22,9 +29,12 @@ def _stands():
     })
 
 
-def _write_scheduled_run_dir(d):
+def _write_scheduled_run_dir(d, counties=None):
     """A run directory after the library stage: two options per managed stand."""
     stands = _stands()
+    if counties:                       # one stand per county: two more like b
+        more = stands.iloc[[1, 1]].assign(unit_id=["s", "u"])
+        stands = pd.concat([stands, more], ignore_index=True).assign(county=counties)
     stands.to_csv(d / run.STANDS, index=False)
     rows, cycles = [], []
     for unit, plt in zip(stands["unit_id"], stands["PLT_CN"]):
@@ -59,14 +69,38 @@ def test_read_stands_keeps_control_numbers_exact(tmp_path):
 def test_the_library_stage_writes_the_library_and_records_failed_runs(tmp_path):
     _stands().to_csv(tmp_path / run.STANDS, index=False)
     _write_plot_inventory(tmp_path, diameter=6.0)
-    fake = _failing_fvs(tmp_path)
+    fake = _fvs(tmp_path, fails_on="1234567890123456789")
 
     run.main(["library", str(tmp_path), "--workers", "1", "--fvs-bin", str(fake)])
 
     lib = pd.read_csv(tmp_path / run.LIBRARY, dtype={"PLT_CN": str})
     assert lib.loc[lib["unit_id"] == "r", "prescription"].tolist() == ["no_management"]
     failures = pd.read_csv(tmp_path / run.FAILURES)
-    assert set(failures["run_hash"]) == set(lib["run_hash"])
+    failed = lib["PLT_CN"] == "1234567890123456789"
+    assert set(failures["run_hash"]) == set(lib.loc[failed, "run_hash"])
+    assert set(pd.read_csv(tmp_path / run.CYCLES)["run_hash"]) == set(lib.loc[~failed, "run_hash"])
+
+
+def test_the_library_stage_exits_with_an_error_when_every_fvs_run_fails(tmp_path):
+    _stands().to_csv(tmp_path / run.STANDS, index=False)
+    _write_plot_inventory(tmp_path, diameter=6.0)
+
+    with pytest.raises(SystemExit) as stop:
+        run.main(["library", str(tmp_path), "--workers", "1",
+                  "--fvs-bin", str(_failing_fvs(tmp_path))])
+
+    assert str(stop.value).startswith("error: FVS is not working")   # a message exits with 1
+
+
+def test_the_library_stage_names_a_missing_fvs_program_before_enumerating(tmp_path):
+    _stands().to_csv(tmp_path / run.STANDS, index=False)
+    _write_plot_inventory(tmp_path, diameter=6.0)
+
+    with pytest.raises(SystemExit) as stop:
+        run.main(["library", str(tmp_path), "--fvs-bin", str(tmp_path / "nowhere")])
+
+    assert str(stop.value).startswith(f"error: no FVS program at {tmp_path / 'nowhere'}")
+    assert not (tmp_path / run.LIBRARY).exists()
 
 
 def _write_plot_inventory(d, diameter):
@@ -81,6 +115,24 @@ def _write_plot_inventory(d, diameter):
                         [("1234567890123456789", 8.0), ("2", diameter)])
 
 
+def _fvs(d, fails_on="no keyfile says this"):
+    """A stand-in FVSsn that writes a complete summary, but stops on keyfiles naming ``fails_on``."""
+    fake = d / "FVSsn"
+    fake.write_text(f"""#!/usr/bin/env python3
+import sqlite3, sys
+if {fails_on!r} in open("run.key").read():
+    sys.exit(2)
+con = sqlite3.connect("FVS_Out.db")
+con.execute("CREATE TABLE FVS_Summary2 (Year INT, RmvCode INT, Age INT, BA REAL, MCuFt REAL,"
+            " RTpa REAL, RTCuFt REAL, RMCuFt REAL, RBdFt REAL)")
+for c in range({tl.NUM_CYCLE + 1}):
+    con.execute("INSERT INTO FVS_Summary2 VALUES (?,0,30,50,1000,0,0,0,0)", ({tl.INV_YEAR} + 5 * c,))
+con.commit()
+""")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    return fake
+
+
 def _failing_fvs(d):
     fake = d / "FVSsn"
     fake.write_text("#!/bin/sh\nexit 2\n")
@@ -90,7 +142,7 @@ def _failing_fvs(d):
 
 def test_rebuilding_the_inventory_gives_only_the_changed_plots_new_fvs_runs(tmp_path):
     _stands().to_csv(tmp_path / run.STANDS, index=False)
-    fake = _failing_fvs(tmp_path)
+    fake = _fvs(tmp_path)
 
     def run_hashes():
         run.main(["library", str(tmp_path), "--workers", "1", "--fvs-bin", str(fake)])
@@ -106,18 +158,50 @@ def test_rebuilding_the_inventory_gives_only_the_changed_plots_new_fvs_runs(tmp_
     assert after["2"].isdisjoint(before["2"])
 
 
-def test_the_schedule_stage_writes_the_best_plan_and_its_summary(tmp_path):
-    _write_scheduled_run_dir(tmp_path)
+def test_the_pilot_landscape_writes_the_best_plan_and_its_summary(tmp_path):
+    pilot = ["Baker", "Columbia", "Hamilton", "Suwannee", "Union"]
+    _write_scheduled_run_dir(tmp_path, pilot)
 
-    run.main(["schedule", str(tmp_path), "--restarts", "2", "--workers", "1"])
+    run.main(["schedule", str(tmp_path), "--partition", "none", "--restarts", "2", "--workers", "1"])
 
     plan = pd.read_csv(tmp_path / run.PLAN, dtype={"PLT_CN": str})
     summary = json.loads((tmp_path / run.SUMMARY).read_text())
-    assert set(plan["stand_id"]) == {"a", "b", "r"}
+    assert set(plan["stand_id"]) == {"a", "b", "r", "s", "u"}
     assert plan.loc[plan["stand_id"] == "r", "prescription"].item() == "no_management"
-    assert summary["stands"] == 3 and summary["restarts"] == 2
+    assert summary["stands"] == 5 and summary["restarts"] == 2
     assert summary["objective_best"] <= summary["objective_greedy"]
     assert (tmp_path / run.DEVIATION).exists() and (tmp_path / run.SEEDS).exists()
+
+
+def _pilot(d, counties, fips):
+    """Give the three stands of a run directory these counties."""
+    stands = pd.read_csv(d / run.STANDS, dtype=run.ID_DTYPES)
+    stands.assign(county=counties, county_fips=fips).to_csv(d / run.STANDS, index=False)
+
+
+@pytest.mark.parametrize("counties, fips", [
+    (["Liberty"] * 3, ["12077"] * 3),                                   # outside the pilot
+    (["Baker"] * 3, ["12003"] * 3),                                     # part of it
+    (["Baker", "Columbia", "Union"], ["13007", "13069", "13291"])])     # Georgia's namesakes
+def test_the_pilot_landscape_refuses_any_other_area(tmp_path, counties, fips):
+    _write_scheduled_run_dir(tmp_path)
+    _pilot(tmp_path, counties, fips)
+
+    with pytest.raises(SystemExit) as stop:
+        run.main(["schedule", str(tmp_path), "--partition", "none", "--restarts", "1"])
+
+    assert str(stop.value).startswith("error: --partition none only reproduces the five-county")
+    assert not (tmp_path / run.PLAN).exists()
+
+
+@pytest.mark.parametrize("flag", [["--targets", "t.csv"], ["--unit", "1"],
+                                  ["--target-period", "2022"]])
+def test_the_pilot_landscape_takes_no_other_targets(tmp_path, capsys, flag):
+    with pytest.raises(SystemExit) as stop:
+        run.main(["schedule", str(tmp_path), "--partition", "none", *flag])
+
+    assert stop.value.code == 2
+    assert "against its own targets" in capsys.readouterr().err
 
 
 def test_the_inventory_layout_picks_the_keyfile_tables():

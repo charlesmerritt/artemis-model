@@ -53,6 +53,7 @@ MARKDOWN_BUDGET = {
     "docs/adr/0004-leto-stage-per-county-plot-layout.md": (45, "record"),  # accepted decision, 2026-11-09
     "docs/adr/0005-speckle-merges-after-leto.md": (45, "record"),  # accepted decision, 2026-11-09
     "docs/adr/0007-r2-bucket-layout-by-role.md": (64, "record"),  # accepted decision, 2026-12-04
+    "docs/adr/0010-whole-survey-units-report-the-counties-asked-for.md": (50, "record"),  # decided 2026-12-24
     "docs/config-policy.md": (427, "convert"),                # -> policy deck
     "docs/ownership-regimes.md": (183, "convert"),            # -> policy deck (per-class regime tables)
     "docs/research/leto-vs-boundary-overlay.md": (120, "record"),      # dated comparison record

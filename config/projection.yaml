@@ -143,6 +143,11 @@ harvest:
       period_swap: 0.10
     seed_from: "greedy"              # initial solution: pipeline/s3_management/harvest_scheduler.py
 
+  # The TPO period of a run's own targets, found by its counties in config/tpo_targets_<state>.csv.
+  # 2022 by the architect's decision of 2026-12-24 (ADR 0010); `schedule --target-period
+  # 2013_2024` is the average. Kept out of `objectives`, whose hash says a finished unit is current.
+  state_target_period: "2022"
+
   objectives:
     # Four objective FORMS, after Diaz et al. (2015) section "Scheduling model"
     # (docs/references/): maximize | minimize | evenflow | evenflow_target.
@@ -167,7 +172,7 @@ harvest:
     - metric: "harvest_volume"
       form: "evenflow_target"
       target_source: "config/tpo_targets.yaml"
-      target_period: "2013_2024"     # explicit scenario; recent observed removals baseline
+      target_period: "2013_2024"     # the pilot table's period (schedule --partition none)
       hindcast_target_period: "pre_2015"  # excludes the 2015-2024 LCMS validation holdout
       dimensions: ["county", "owner_group"]
       # How a (key, cycle) miss is priced: relative_squared | chi_squared | absolute_squared

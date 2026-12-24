@@ -53,6 +53,7 @@ from pipeline.leto_stage import (
     parent_traits,
     run_leto,
 )
+from pipeline import run_area
 from pipeline.run import InventoryLayout, LayoutMismatch, main, read_stands
 from pipeline.s1_initial_state.add_back_ids import VAT_COLUMNS
 from pipeline.s1_initial_state.run_counties import NoCountiesInManifest, UnknownCounty
@@ -1103,7 +1104,30 @@ def test_library_with_another_layout_than_the_run_was_built_with_fails_closed(wo
 # ── the command ────────────────────────────────────────────────────────────────────────
 
 
-def test_main_leto_runs_one_county(world, tmp_path):
+@pytest.fixture
+def two_units(tmp_path, monkeypatch):
+    """A committed target table that puts ALPHA and BETA in survey units of their own."""
+    (tmp_path / "config").mkdir()
+    pd.DataFrame({"level": "county", "state_fips": "12", "county_fips": [ALPHA, BETA],
+                  "unitcd": ["1", "2"]}).to_csv(tmp_path / "config" / "tpo_targets_fl.csv")
+    monkeypatch.setattr(run_area, "CONFIG", tmp_path / "config")
+
+
+def test_main_leto_builds_the_whole_unit_and_records_the_county_asked_for(world, tmp_path, two_units):
+    vat = tmp_path / "vat.csv"
+    VAT.reindex(columns=VAT_COLUMNS, fill_value=0).to_csv(vat, index=False)
+    table = pd.read_csv(tmp_path / "config" / "tpo_targets_fl.csv", dtype=str)
+    table.assign(unitcd="1").to_csv(tmp_path / "config" / "tpo_targets_fl.csv", index=False)
+
+    main(["leto", str(world["run_dir"]), "--repair", str(world["repair"]), "--county", ALPHA,
+          "--region-dir", str(world["region"]), "--vat", str(vat),
+          "--counties", str(world["counties_path"])])
+
+    assert set(read_stands(world["run_dir"])["county_fips"]) == {ALPHA, BETA}
+    assert run_area.reported_counties(world["run_dir"]) == {ALPHA}
+
+
+def test_main_leto_runs_one_county(world, tmp_path, two_units):
     vat = tmp_path / "vat.csv"                         # read_vat wants all 27 VAT columns
     VAT.reindex(columns=VAT_COLUMNS, fill_value=0).to_csv(vat, index=False)
 
@@ -1114,7 +1138,7 @@ def test_main_leto_runs_one_county(world, tmp_path):
     assert len(read_stands(world["run_dir"])) > 0
 
 
-def test_main_leto_takes_a_county_list_and_workers(world, tmp_path):
+def test_main_leto_takes_a_county_list_and_workers(world, tmp_path, two_units):
     vat = tmp_path / "vat.csv"
     VAT.reindex(columns=VAT_COLUMNS, fill_value=0).to_csv(vat, index=False)
 
@@ -1125,7 +1149,7 @@ def test_main_leto_takes_a_county_list_and_workers(world, tmp_path):
     assert set(read_stands(world["run_dir"])["county_fips"]) == {ALPHA, BETA}
 
 
-def test_main_leto_defaults_to_the_declared_sources_under_a_data_root(world, tmp_path):
+def test_main_leto_defaults_to_the_declared_sources_under_a_data_root(world, tmp_path, two_units):
     # --data-root stands in for the drive (/mnt/d), as region_prep's does, e.g. data/r2_cache:
     # the VAT and the county layer sit where config/data_paths.yaml declares them under it.
     import pyogrio
@@ -1352,7 +1376,7 @@ def _crosswalk(path):
     return path
 
 
-def test_main_leto_layout_reads_the_species_crosswalk(world, tmp_path):
+def test_main_leto_layout_reads_the_species_crosswalk(world, tmp_path, two_units):
     vat = tmp_path / "vat.csv"
     VAT.reindex(columns=VAT_COLUMNS, fill_value=0).to_csv(vat, index=False)
 

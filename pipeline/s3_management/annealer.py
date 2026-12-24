@@ -162,6 +162,7 @@ def load_config() -> dict:
         "objectives": objectives,
         "penalties": harvest["penalties"],
         "target_period": period,
+        "state_target_period": harvest["state_target_period"],
         "dimensions": vol["dimensions"],
         "n_cycles": cfg["projection"]["n_cycles"],
         "cost_form": CostForm(vol.get("cost_form", CostForm.RELATIVE_SQUARED.value)),
