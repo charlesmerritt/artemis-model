@@ -32,7 +32,7 @@
 set -euo pipefail
 
 SELF="$(realpath "$0")"
-cd "$(dirname "$SELF")/../.."
+cd "${ARTEMIS_REPO:-$(dirname "$SELF")/../..}"
 RUN=${RUN:-data/runs/fl_v4_statewide_timberland}
 FVSSN_BIN=${FVSSN_BIN:-$PWD/fvs/bin/FVSsn}
 WORKERS=${WORKERS:-$(( $(nproc) > 3 ? $(nproc) - 2 : 1 ))}
@@ -47,6 +47,26 @@ STAGES=("$@")
 [[ ${#STAGES[@]} -eq 0 ]] && STAGES=(setup check library split schedule outputs scenarios compare)
 log() { printf '\n[%s] %s\n' "$(date '+%F %T')" "$*"; }
 R2_RUN="r2:artemis-r2/data/Artemis_data/runs/$(basename "$RUN")"   # data/index.md: <repo>/data -> Artemis_data/
+
+# Where a declared input is: "local <path>", "r2", or "missing". $1 a data_paths.yaml key path
+# under raw, e.g. "usfs_admin gdb"; a shapefile is judged by its folder, as data_access reads it.
+input_status() {
+  uv run python - "$@" <<'PY'
+import sys
+from pathlib import Path
+from pipeline import data_access as da
+node = da.data_paths()["raw"]
+for k in sys.argv[1:]:
+    node = node[k]
+p = Path(node)
+p = p.parent if p.suffix == ".shp" else p
+for cand in (p, da.cache_path(p)):
+    if cand.exists():
+        print("local", cand); break
+else:
+    print("r2" if da.r2_available() and da.exists(p) else "missing")
+PY
+}
 
 link_from_sibling() {   # $1 repo-relative path; links the first sibling worktree's copy
   local p=$1 d
@@ -91,7 +111,12 @@ go() {
   setup
   check
   local rest=(library split schedule outputs scenarios compare)
-  nohup "$SELF" "${rest[@]}" > fl_statewide.log 2>&1 &
+  # Run a copy: bash reads a script as it goes, so a `git pull` during the run would
+  # change the file under the running stages.
+  local copy="$PWD/data/r2_cache/fl_statewide_run.sh"
+  mkdir -p "$(dirname "$copy")"
+  cp "$SELF" "$copy"
+  ARTEMIS_REPO="$PWD" nohup bash "$copy" "${rest[@]}" > fl_statewide.log 2>&1 &
   log "started in the background (pid $!): ${rest[*]}"
   echo "Watch it:  tail -f $PWD/fl_statewide.log"
   echo "If it stops, run the same command again; every stage resumes."
@@ -126,12 +151,30 @@ else:
     print("FVS library: to run")
 if (r / "tpo_owner_groups.csv").exists():
     print("federal split: done (tpo_owner_groups.csv)")
-else:
-    from pipeline.data_access import data_paths, exists
-    gdb = data_paths()["raw"]["usfs_admin"]["gdb"]
-    where = "found" if exists(gdb) else "NOT FOUND on the drive or R2"
-    print(f"federal split: the split stage will make it; USFS boundary {where}")
 PY
+  if [[ ! -f "$RUN/tpo_owner_groups.csv" ]]; then
+    local b
+    if [[ -n "${BOUNDARY:-}" ]]; then
+      [[ -e "$BOUNDARY" ]] && b="local $BOUNDARY" || b=missing
+    else
+      b=$(input_status usfs_admin gdb)
+    fi
+    if [[ "$b" == missing ]]; then
+      echo "federal split: NOT READY. The USFS boundary is not on /mnt/d, in data/r2_cache/, or on R2."
+      echo "  Put BdyAdm_LSRS_AdministrativeForest.gdb in data/r2_cache/, or rerun with"
+      echo "  BOUNDARY=/path/to/BdyAdm_LSRS_AdministrativeForest.gdb before the command."
+      exit 1
+    fi
+    echo "federal split: the split stage will make it; USFS boundary $b"
+  fi
+  local c
+  c=$(input_status counties p010g_shp)
+  if [[ "$c" == missing ]]; then
+    echo "county layer: not found, so outputs will skip the presentation figures (maps and tables still made)."
+    echo "  Add them later: put county_p010g.shp_nt00934/ in data/r2_cache/ and run: run.sh outputs"
+  else
+    echo "county layer: $c"
+  fi
 }
 
 library() {
@@ -167,7 +210,9 @@ schedule() {
 outputs() {   # $1 run folder (default the base)
   local dir=${1:-$RUN}
   log "outputs: $dir"
-  uv run python main.py outputs "$dir" --rasters all --qa full --figures canonical
+  local figures=canonical
+  [[ "$(input_status counties p010g_shp)" == missing ]] && figures=none
+  uv run python main.py outputs "$dir" --rasters all --qa full --figures "$figures"
 }
 
 scenarios() {
