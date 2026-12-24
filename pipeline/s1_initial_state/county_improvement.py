@@ -347,6 +347,10 @@ class Region:
     def obata_scenes(self) -> Path:    # which scene each pixel's Obata came from
         return self.dir / "obata_scenes.tif"
 
+    @property
+    def obata_record(self) -> Path:    # each scene's run, calibration and land, written last
+        return self.dir / "obata_scenes.json"
+
     def model_dir(self, model: str) -> Path:   # a zone model's sample, fit and scores
         return self.dir / "models" / model
 

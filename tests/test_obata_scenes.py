@@ -141,7 +141,9 @@ def test_write_obata_puts_the_mosaic_and_its_scene_map_in_the_region(tmp_path):
         assert src.read(1).tolist() == [[0, 0, 0, 0, 1, 1, 1]]
     assert [s["scene"] for s in record["scenes"]] == ["p1r1", "p2r1"]
     assert record["uncovered_land_px"] == 0
-    assert json.loads((region.dir / "obata_scenes.json").read_text()) == record
+    assert json.loads(region.obata_record.read_text()) == record
+    assert [s["off_raster_land_px"] for s in record["scenes"]] == [0, 0]
+    assert not list(region.dir.glob("*.partial"))
 
 
 def test_the_overlay_is_fl5s_p17r39_window_with_path_and_row_left_to_the_command():
@@ -170,3 +172,50 @@ def test_write_obata_writes_nothing_when_a_scenes_manifest_is_missing(tmp_path):
         write_obata(region, Grid(from_origin(0, 30, 30, 30), (1, 4)), [box(0, 0, 120, 30)],
                     [obs.SceneFootprint(a, box(0, 0, 120, 30))], runs)
     assert not region.obata.exists() and not region.obata_scenes.exists()
+
+
+def test_off_raster_land_px_counts_assigned_land_past_the_raster(tmp_path):
+    # The raster covers columns 0-2 of a 5-px strip; the scene is assigned 0-3, land is 1-4.
+    grid = Grid(from_origin(0, 30, 30, 30), (1, 5))
+    assignment = np.array([[0, 0, 0, 0, obs.NO_SCENE]], dtype=np.uint8)
+    land = np.array([[False, True, True, True, True]])
+    raster = _lastdist(tmp_path / "a.tif", 0, 30, np.full((1, 3), 2014))
+    assert obs.off_raster_land_px(grid, assignment, land, [raster]) == [1]
+
+
+def test_a_dropped_scenes_off_land_pixels_go_to_no_scene():
+    # Land is x 0-4; scene 2 is nearest only off land (x 8-9) and is dropped.
+    land = [box(0, 0, 4, 1)]
+    scenes = [_fp(1, 1, 0, 0, 10, 1), _fp(2, 1, 6, 0, 10, 1)]
+    plan = obs.plan(Grid(from_origin(0, 1, 1, 1), (1, 10)), land, scenes)
+    assert [s.scene for s in plan.scenes] == [obs.Scene(1, 1)]
+    assert plan.assignment[0, :4].tolist() == [0, 0, 0, 0]
+    assert plan.land_px == [4]
+
+
+
+def test_a_mosaic_that_dies_part_way_leaves_no_obata_tif(tmp_path, monkeypatch):
+    from pipeline.s1_initial_state.county_improvement import Region
+    from pipeline.s1_initial_state.region_inputs import write_obata
+
+    runs, a = tmp_path / "runs", obs.Scene(1, 1)
+    path = obs.lastdist_path(runs, a)
+    path.parent.mkdir(parents=True)
+    _lastdist(path, 0, 30, np.full((2, 4), 2014))
+    (path.parent / "manifest.json").write_text(json.dumps({"scene_count": 1, "forest_stats": {}}))
+    calls = []
+
+    def dies_on_the_second_block(*args):
+        calls.append(1)
+        if len(calls) == 2:
+            raise MemoryError
+        return np.full(args[0].shape, 2014, dtype=np.float32)
+
+    monkeypatch.setattr(obs, "mosaic_block", dies_on_the_second_block)
+    region = Region(tmp_path / "fl")
+    region.dir.mkdir()
+    with pytest.raises(MemoryError):
+        write_obata(region, Grid(from_origin(0, 60, 30, 30), (2, 4)), [box(0, 0, 120, 60)],
+                    [obs.SceneFootprint(a, box(0, 0, 120, 60))], runs, block_rows=1)
+    assert not region.obata.exists() and not region.obata_scenes.exists()
+    assert not region.obata_record.exists() and not list(region.dir.glob("*.partial"))

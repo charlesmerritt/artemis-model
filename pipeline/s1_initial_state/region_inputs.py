@@ -465,35 +465,57 @@ def fit_zone_models(region: Region, landfire: Path) -> None:
     merge_zone_scores(region, table)
 
 
-def write_obata(region: Region, grid: Grid, land: Iterable, candidates, runs: Path,
-                block_rows: int = BAND_ROWS) -> dict:
-    """``obata``: the region's Obata, each pixel from its nearest-centre scene's geepipe run."""
+def write_obata(region: Region, grid: Grid, land: Iterable, candidates: Sequence,
+                runs: Path, block_rows: int = BAND_ROWS) -> dict:
+    """``obata``: the region's Obata, each pixel from its nearest-centre scene's geepipe run.
+
+    Nothing is written until every scene's raster and manifest are there. Both rasters are
+    written beside their final names and moved into place only when complete, then
+    ``obata_scenes.json`` is written: a run that dies part-way leaves the folder as it was,
+    never a partial ``obata.tif`` for v5 to read.
+    """
     from pipeline.s1_initial_state import obata_scenes as obs
 
     land = list(land)
     plan = obs.plan(grid, land, candidates)
     rasters = obs.require_runs(runs, [s.scene for s in plan.scenes])
-    # every scene's manifest read before a raster is written: no obata.tif without its record
-    record = {"rule": "nearest covering scene centre", "uncovered_land_px": plan.uncovered_land_px,
-              "scenes": [{"index": i, "scene": str(s.scene), "run": obs.run_name(s.scene),
-                          "land_acres": round(px * ACRES_PER_PIXEL, 1),
-                          **obs.calibration(runs, s.scene)}
-                         for i, (s, px) in enumerate(zip(plan.scenes, plan.land_px))]}
+    calibrations = [obs.calibration(runs, s.scene) for s in plan.scenes]
     profile = dict(driver="GTiff", width=grid.shape[1], height=grid.shape[0], count=1,
                    crs=project_crs(), transform=grid.transform, tiled=True, blockxsize=512,
                    blockysize=512, compress="deflate", BIGTIFF="IF_SAFER")
-    with rasterio.open(region.obata_scenes, "w", dtype="uint8", nodata=obs.NO_SCENE,
-                       **profile) as dst:
-        dst.write(plan.assignment, 1)
-    with rasterio.open(region.obata, "w", dtype="float32", nodata=obs.NODATA, predictor=3,
-                       **profile) as dst:
-        for r0 in range(0, grid.shape[0], block_rows):
-            n = min(block_rows, grid.shape[0] - r0)
-            block = Grid(grid.transform * Affine.translation(0, r0), (n, grid.shape[1]))
-            values = obs.mosaic_block(block, plan.assignment[r0:r0 + n], rasters)
-            dst.write(values, 1, window=Window(0, r0, grid.shape[1], n))
-    (region.dir / "obata_scenes.json").write_text(json.dumps(record, indent=2))
+    scenes_tmp, obata_tmp = _partial(region.obata_scenes), _partial(region.obata)
+    off_raster = np.zeros(len(plan.scenes), dtype=np.int64)
+    try:
+        with rasterio.open(scenes_tmp, "w", dtype="uint8", nodata=obs.NO_SCENE, **profile) as dst:
+            dst.write(plan.assignment, 1)
+        with rasterio.open(obata_tmp, "w", dtype="float32", nodata=obs.NODATA, predictor=3,
+                           **profile) as dst:
+            for r0 in range(0, grid.shape[0], block_rows):
+                n = min(block_rows, grid.shape[0] - r0)
+                block = Grid(grid.transform * Affine.translation(0, r0), (n, grid.shape[1]))
+                assignment = plan.assignment[r0:r0 + n]
+                dst.write(obs.mosaic_block(block, assignment, rasters), 1,
+                          window=Window(0, r0, grid.shape[1], n))
+                on_land = features.geometry_mask(land, block.shape, block.transform, invert=True)
+                off_raster += obs.off_raster_land_px(block, assignment, on_land, rasters)
+        scenes_tmp.replace(region.obata_scenes)
+        obata_tmp.replace(region.obata)
+    finally:
+        scenes_tmp.unlink(missing_ok=True)
+        obata_tmp.unlink(missing_ok=True)
+    record = {"rule": "nearest covering scene centre", "uncovered_land_px": plan.uncovered_land_px,
+              "scenes": [{"index": i, "scene": str(s.scene), "run": obs.run_name(s.scene),
+                          "land_acres": round(px * ACRES_PER_PIXEL, 1),
+                          "off_raster_land_px": int(off), **calib}
+                         for i, (s, px, off, calib)
+                         in enumerate(zip(plan.scenes, plan.land_px, off_raster, calibrations))]}
+    region.obata_record.write_text(json.dumps(record, indent=2))
     return record
+
+
+def _partial(path: Path) -> Path:
+    """Where ``path`` is written before it is moved into place."""
+    return path.with_name(path.name + ".partial")
 
 
 def prepare_obata(state: str, region: Region, inputs: Inputs, geepipe_data: Path) -> dict:
