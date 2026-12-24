@@ -83,6 +83,41 @@ def read_library(path: Path, unit_ids: set[str]) -> pd.DataFrame:
     return pd.concat([c[c["unit_id"].isin(unit_ids)] for c in chunks], ignore_index=True)
 
 
+def excluded_prescriptions(run_dir: Path) -> dict[str, list[str]]:
+    """A scenario folder's practice limit; empty for a base run (``pipeline.scenarios``)."""
+    from pipeline import scenarios
+    return scenarios.excluded_prescriptions(run_dir)
+
+
+def apply_practice_limit(library: pd.DataFrame, stands: pd.DataFrame,
+                         exclude: dict[str, list[str]]) -> pd.DataFrame:
+    """Library rows less the prescriptions a practice limit closes to each owner class.
+
+    Every stand keeps at least one option (``no_management`` cannot be excluded), and a
+    stand left with none stops the run rather than dropping out of the plan.
+
+    >>> lib = pd.DataFrame({"unit_id": ["a", "a", "b", "b"],
+    ...                     "prescription": ["no_management", "cc", "no_management", "cc"]})
+    >>> st = pd.DataFrame({"unit_id": ["a", "b"], "owner_class": ["family", "corporate"]})
+    >>> apply_practice_limit(lib, st, {"family": ["cc"]})["prescription"].tolist()
+    ['no_management', 'no_management', 'cc']
+    >>> apply_practice_limit(lib, st, {}) is lib
+    True
+    """
+    if not exclude:
+        return library
+    owner = library["unit_id"].map(dict(zip(stands["unit_id"], stands["owner_class"])))
+    closed = pd.Series(False, index=library.index)
+    for owner_class, prescriptions in exclude.items():
+        closed |= (owner == owner_class) & library["prescription"].isin(prescriptions)
+    kept = library[~closed]
+    lost = set(library["unit_id"]) - set(kept["unit_id"])
+    if lost:
+        raise ValueError(f"the practice limit leaves {len(lost)} stands with no prescription, "
+                         f"e.g. {sorted(lost)[:3]}")
+    return kept.reset_index(drop=True)
+
+
 def file_hash(path: Path) -> str:
     """Size and mtime: the library is GBs, and a rewrite always changes one of them."""
     st = path.stat()
@@ -165,6 +200,7 @@ def schedule_unit(run_dir: Path, unitcd: str, stands: pd.DataFrame, targets: pd.
     unit_stands = stands[stands["survey_unit"] == unitcd].reset_index(drop=True)
     with PssSampler(out) as pss:
         library = read_library(run_dir / "library.csv", set(unit_stands["unit_id"]))
+        library = apply_practice_limit(library, unit_stands, excluded_prescriptions(run_dir))
         cycles = pd.read_csv(run_dir / "fvs_cycles.csv.gz", dtype={"PLT_CN": str})
         cycles = cycles[cycles["run_hash"].isin(set(library["run_hash"]))]
         land, obj, greedy = annealer.build_landscape(unit_stands, library, cycles, cfg, caps,
@@ -224,6 +260,10 @@ def schedule_survey_units(run_dir: Path, targets_path: Path, cfg: dict, restarts
         [file_hash(run_dir / n) for n in ("stands.csv", "library.csv", "fvs_cycles.csv.gz")]
         + [hashlib.sha256(targets_path.read_bytes()).hexdigest(),
            file_hash(run_dir / fs.OVERRIDES) if (run_dir / fs.OVERRIDES).exists() else ""]
+        # Only a practice-limited scenario adds a term, so every other run's hash, and the
+        # resume of its finished units, is unchanged.
+        + ([json.dumps(excluded_prescriptions(run_dir), sort_keys=True)]
+           if excluded_prescriptions(run_dir) else [])
     ).encode()).hexdigest()[:16]
     chosen = units or sorted(stands["survey_unit"].unique())
     return [schedule_unit(run_dir, u, stands, targets, cfg, restarts, workers, inputs_hash)

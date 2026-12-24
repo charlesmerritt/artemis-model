@@ -3,12 +3,19 @@
 # harvest-level scenarios, on the statewide LETO run built from the v4 raster repair.
 #
 #   experiments/2026-12-22_florida-statewide/run.sh go     # the one command to start it all
+#   experiments/2026-12-22_florida-statewide/run.sh alt    # the alternative scenario(s), after go
 #   experiments/2026-12-22_florida-statewide/run.sh [stage ...]
+#
+# `alt` schedules the practice-limit scenarios in LIMITS (config/scenarios.yaml,
+# axes.practice_limit) against the base run's library and targets, makes their outputs,
+# reruns compare, and writes fl_results.json (results_summary.py) for the results page. It
+# logs to fl_alt.log, refuses to start with under 30 GB free, and never reruns the base.
 #
 # `go` runs setup and check, then starts every remaining stage in the background, logging
 # to fl_statewide.log in the repository root (watch it with `tail -f fl_statewide.log`).
 #
 # Stages, in order (default: all): setup check library split schedule outputs scenarios compare.
+# Also: limits (the practice-limit scenarios, run by `alt`) and results (fl_results.json).
 # `setup` links .env (the R2 keys), fvs/bin and the LETO run from a sibling worktree
 # (../artemis-model-*) when this checkout lacks them, else copies the LETO run from R2 and
 # builds FVSsn. Every stage exports .env's RCLONE_CONFIG_R2_* keys (never printed), so the
@@ -27,6 +34,7 @@
 #   COST_FORM  relative_squared | chi_squared | absolute_squared; default: projection.yaml's
 #   LEVELS     harvest levels to schedule besides the base run (config/scenarios.yaml)
 #              default "very_low very_high"
+#   LIMITS     practice limits for `alt` (config/scenarios.yaml) default "family_no_clearcut"
 #   TARGETS    the TPO target table default config/tpo_targets_fl.csv
 #   BOUNDARY   USFS boundary gdb   default: config/data_paths.yaml raw.usfs_admin, drive or R2
 #
@@ -40,6 +48,7 @@ FVSSN_BIN=${FVSSN_BIN:-$PWD/fvs/bin/FVSsn}
 WORKERS=${WORKERS:-$(( $(nproc) > 3 ? $(nproc) - 2 : 1 ))}
 RESTARTS=${RESTARTS:-11}
 LEVELS=${LEVELS:-"very_low very_high"}
+LIMITS=${LIMITS:-"family_no_clearcut"}   # practice limits for `alt`, config/scenarios.yaml
 TARGETS=${TARGETS:-config/tpo_targets_fl.csv}
 COST=()
 [[ -n "${COST_FORM:-}" ]] && COST=(--cost-form "$COST_FORM")
@@ -308,16 +317,50 @@ scenarios() {
   done
 }
 
-compare() {
-  log "compare: base + $LEVELS"
-  local dirs=("$RUN")
-  for level in $LEVELS; do dirs+=("$RUN/scenarios/$level"); done
+limits() {   # practice-limit scenarios at the reference harvest level (config/scenarios.yaml)
+  for lim in $LIMITS; do
+    log "scenario: practice limit $lim"
+    uv run python -m pipeline.scenarios prepare "$RUN" --limit "$lim" --targets "$TARGETS"
+    local dir="$RUN/scenarios/$lim"
+    schedule_merge "$dir" "$dir/targets.csv"
+    outputs "$dir"
+  done
+}
+
+compare() {   # the base and every scenario folder that has a merged plan
+  local dirs=("$RUN") d
+  for d in "$RUN"/scenarios/*/; do [ -f "$d/plan.csv.gz" ] && dirs+=("${d%/}"); done
+  log "compare: ${#dirs[@]} runs"
   uv run python -m pipeline.scenarios compare "${dirs[@]}" --out "$RUN/scenario_tradeoffs"
+}
+
+results() {   # one small JSON of every finished run's numbers, for the results page
+  uv run python "$(dirname "$SELF")/results_summary.py" "$RUN" > fl_results.json
+  log "results: $PWD/fl_results.json ($(wc -c < fl_results.json) bytes)"
+}
+
+alt() {   # launch the practice-limit scenario(s) in the background; the base is not rerun
+  setup
+  local free_gb
+  free_gb=$(df -Pk "$RUN" | awk 'NR==2 {print int($4/1048576)}')
+  echo "free disk under $RUN: ${free_gb} GB (a scenario's maps can take 10-25 GB)"
+  if [ "$free_gb" -lt 30 ]; then
+    echo "Less than 30 GB free. Free some space, or run with SKIP_DISK_CHECK=1."
+    [ "${SKIP_DISK_CHECK:-0}" = 1 ] || exit 1
+  fi
+  local copy="$PWD/data/r2_cache/fl_alt_run.sh"
+  mkdir -p "$(dirname "$copy")"
+  cp "$SELF" "$copy"
+  cp "$(dirname "$SELF")/results_summary.py" "$(dirname "$copy")/results_summary.py"
+  ARTEMIS_REPO="$PWD" nohup bash "$copy" limits compare results > fl_alt.log 2>&1 &
+  log "started in the background (pid $!): $LIMITS, then compare and results"
+  echo "Watch it:  tail -f $PWD/fl_alt.log"
+  echo "If it stops, run the same command again; finished survey units are kept."
 }
 
 for stage in "${STAGES[@]}"; do
   case "$stage" in
-    go|setup|check|library|split|schedule|outputs|scenarios|compare) "$stage" ;;
+    go|alt|setup|check|library|split|schedule|outputs|scenarios|limits|compare|results) "$stage" ;;
     *) echo "unknown stage: $stage"; exit 2 ;;
   esac
 done

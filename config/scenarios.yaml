@@ -76,6 +76,25 @@ axes:
       reference: {multiplier: 1.0,   label: "TPO 2013-2024 average (balanced)"}
       high:      {multiplier: 1.125, label: "High harvest (+12.5%)"}
       very_high: {multiplier: 1.25,  label: "Very high harvest (+25%, aggressive)"}
+  practice_limit:
+    # Practice limits close part of the regime library to some owner classes, the way
+    # Daigneault et al. (2024) hold harvest area constraints at current, relaxed or none.
+    # Like a harvest level, a limit needs no new FVS runs: the scheduler is simply not
+    # offered the closed prescriptions on those owners' stands, and only `schedule`,
+    # `schedule-merge` and `outputs` rerun. Every other input, the TPO targets included,
+    # is the base run's. `exclude_families` names prescription families from
+    # config/management_regimes.yaml; `no_management` can never be excluded.
+    #
+    # PROPOSED, NOT DECIDED, like the harvest levels above.
+    limits:
+      family_no_clearcut:
+        label: "Family forests: no clearcuts"
+        exclude_families: {family: [regeneration_harvest]}
+        detail: >-
+          Family forest owners may thin, select or leave their stands, but never clearcut.
+          The private TPO target is unchanged, so the question is whether corporate land
+          and lighter family entries can still supply Florida's 2013-2024 removals, and
+          what that does to harvest location, standing volume and age structure.
   practice_constraint:
     bmp_minimum:
       label: "Florida BMP minimum"

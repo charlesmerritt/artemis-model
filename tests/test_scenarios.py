@@ -102,3 +102,52 @@ def test_grow_only_units_count_as_no_management_whatever_they_were_given():
     from pipeline.s3_management.regime_assignment import load_regimes_config, prescription_families
     fam = sc._families(plan, prescription_families(load_regimes_config()))
     assert fam.tolist() == ["regeneration_harvest", "no_management"]
+
+
+def test_the_declared_practice_limits_resolve_to_real_prescriptions():
+    limits = sc.practice_limits()
+    assert "family_no_clearcut" in limits
+    closed = limits["family_no_clearcut"].exclude["family"]
+    assert "pine_plantation_short_rotation" in closed and "no_management" not in closed
+    assert "family_light_thin" not in closed
+
+
+def test_a_practice_limit_closes_prescriptions_only_in_its_own_scenario(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    _schedule_and_merge(tmp_path, targets)
+    base_plan = (tmp_path / "plan.csv.gz").read_bytes()
+    base_summary = json.loads((tmp_path / "schedule" / "1" / "summary.json").read_text())
+
+    # Close regeneration harvests to the toy's federal stand (12005-2) only.
+    lim = sc.PracticeLimit("federal_no_clearcut", "No federal clearcuts",
+                           {"federal": ("pine_plantation_short_rotation",)})
+    ref = sc.level(sc.reference_level())
+    alt = sc.prepare(tmp_path, ref, targets, lim)
+    assert alt.name == "federal_no_clearcut"
+    record = json.loads((alt / sc.RECORD).read_text())
+    assert record["excluded_prescriptions"] == {"federal": ["pine_plantation_short_rotation"]}
+    _schedule_and_merge(alt, alt / sc.TARGETS)
+
+    plan = pd.read_csv(alt / "plan.csv.gz", dtype={"stand_id": str})
+    assert plan.set_index("stand_id").loc["12005-2", "prescription"] == "no_management"
+    assert sc.excluded_prescriptions(tmp_path) == {}
+    assert (tmp_path / "plan.csv.gz").read_bytes() == base_plan            # base untouched
+    again = json.loads((tmp_path / "schedule" / "1" / "summary.json").read_text())
+    assert again == base_summary
+    assert json.loads((alt / "schedule" / "2" / "summary.json").read_text())[
+        "inputs_hash"] != json.loads((tmp_path / "schedule" / "2" / "summary.json").read_text())[
+        "inputs_hash"]
+
+    table = sc.compare([tmp_path, alt], tmp_path / "cmp").set_index("scenario")
+    assert table.loc["federal_no_clearcut", "practice_limit"] == "federal_no_clearcut"
+    assert table.loc[sc.reference_level(), "practice_limit"] == ""
+
+
+def test_the_base_runs_resume_hash_is_the_same_with_or_without_the_limit_code(tmp_path):
+    # A base run and a harvest-level scenario carry no limit, so they add no hash term:
+    # units finished before this code still resume.
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    low = sc.prepare(tmp_path, sc.HarvestLevel("very_low", 0.75, "Very low"), targets)
+    assert sc.excluded_prescriptions(tmp_path) == {} and sc.excluded_prescriptions(low) == {}

@@ -125,8 +125,96 @@ def scale_targets(targets: pd.DataFrame, lvl: HarvestLevel) -> pd.DataFrame:
     return out
 
 
-def prepare(run_dir: Path, lvl: HarvestLevel, targets_path: Path) -> Path:
-    """Make ``<run_dir>/scenarios/<level>/``: linked inputs, scaled targets, a record.
+@dataclass(frozen=True)
+class PracticeLimit:
+    """Prescriptions the scheduler is not offered, by owner class (``axes.practice_limit``)."""
+    name: str
+    label: str
+    exclude: dict[str, tuple[str, ...]]
+
+
+class UnknownLimit(KeyError):
+    """A practice limit that ``config/scenarios.yaml`` does not declare."""
+
+
+def practice_limits(config: dict | None = None,
+                    families: dict[str, PrescriptionFamily] | None = None
+                    ) -> dict[str, PracticeLimit]:
+    """The declared practice limits, families resolved to prescription names.
+
+    >>> fam = {"no_management": PrescriptionFamily.NO_MANAGEMENT,
+    ...        "thin": PrescriptionFamily.COMMERCIAL_THIN,
+    ...        "cc_a": PrescriptionFamily.REGENERATION_HARVEST,
+    ...        "cc_b": PrescriptionFamily.REGENERATION_HARVEST}
+    >>> cfg = {"axes": {"practice_limit": {"limits": {"x": {
+    ...     "label": "X", "exclude_families": {"family": ["regeneration_harvest"]}}}}}}
+    >>> practice_limits(cfg, fam)["x"].exclude
+    {'family': ('cc_a', 'cc_b')}
+    >>> cfg["axes"]["practice_limit"]["limits"]["x"]["exclude_families"] = {
+    ...     "family": ["no_management"]}
+    >>> practice_limits(cfg, fam)
+    Traceback (most recent call last):
+    ...
+    ValueError: practice limit 'x' may not exclude no_management
+    """
+    if config is None:
+        config = yaml.safe_load(CONFIG.read_text())
+    if families is None:
+        families = prescription_families(load_regimes_config())
+    out = {}
+    for name, spec in config["axes"].get("practice_limit", {}).get("limits", {}).items():
+        exclude = {}
+        for owner, fams in (spec.get("exclude_families") or {}).items():
+            fams = {PrescriptionFamily(f) for f in fams}
+            if PrescriptionFamily.NO_MANAGEMENT in fams:
+                raise ValueError(f"practice limit {name!r} may not exclude no_management")
+            exclude[owner] = tuple(sorted(p for p, f in families.items() if f in fams))
+        if not any(exclude.values()):
+            raise ValueError(f"practice limit {name!r} excludes nothing")
+        out[name] = PracticeLimit(name, spec.get("label", name), exclude)
+    return out
+
+
+def limit(name: str, config: dict | None = None) -> PracticeLimit:
+    limits = practice_limits(config)
+    if name not in limits:
+        raise UnknownLimit(f"no practice limit {name!r} in {CONFIG.name}; declared: {sorted(limits)}")
+    return limits[name]
+
+
+def scenario_folder(lvl: HarvestLevel, lim: PracticeLimit | None, ref_name: str) -> str:
+    """A scenario's folder name: the level, the limit, or both.
+
+    >>> ref, high = HarvestLevel("reference", 1.0, ""), HarvestLevel("high", 1.25, "")
+    >>> lim = PracticeLimit("family_no_clearcut", "", {})
+    >>> scenario_folder(high, None, "reference"), scenario_folder(ref, lim, "reference")
+    ('high', 'family_no_clearcut')
+    >>> scenario_folder(high, lim, "reference")
+    'family_no_clearcut_high'
+    """
+    if lim is None:
+        return lvl.name
+    return lim.name if lvl.name == ref_name else f"{lim.name}_{lvl.name}"
+
+
+def excluded_prescriptions(run_dir: Path) -> dict[str, list[str]]:
+    """The practice limit a scenario folder carries, as ``{owner_class: [prescription]}``.
+
+    Empty for a base run and for a harvest-level-only scenario, so neither changes.
+    """
+    record = Path(run_dir) / RECORD
+    if not record.exists():
+        return {}
+    return json.loads(record.read_text()).get("excluded_prescriptions") or {}
+
+
+def prepare(run_dir: Path, lvl: HarvestLevel, targets_path: Path,
+            lim: PracticeLimit | None = None) -> Path:
+    """Make ``<run_dir>/scenarios/<name>/``: linked inputs, scaled targets, a record.
+
+    ``name`` is the level, or the practice limit's name when ``lim`` is given (see
+    ``scenario_folder``); the record carries the limit's excluded prescriptions, which the
+    scheduler reads (``schedule_partition.schedule_unit``).
 
     Fails closed when the base run lacks its stands or library, since a scenario of a run
     that cannot be scheduled is not a scenario. Re-preparing the same level replaces the
@@ -137,7 +225,8 @@ def prepare(run_dir: Path, lvl: HarvestLevel, targets_path: Path) -> Path:
     for required in ("stands.csv", "library.csv"):
         if not (run_dir / required).exists():
             raise FileNotFoundError(f"{run_dir} has no {required}: run leto and library first")
-    out = run_dir / SCENARIO_DIR / lvl.name
+    folder = scenario_folder(lvl, lim, reference_level())
+    out = run_dir / SCENARIO_DIR / folder
     out.mkdir(parents=True, exist_ok=True)
     linked = []
     for name in SHARED_INPUTS:
@@ -152,11 +241,15 @@ def prepare(run_dir: Path, lvl: HarvestLevel, targets_path: Path) -> Path:
         linked.append(name)
     targets = pd.read_csv(targets_path, dtype=TARGET_ID_DTYPES)
     scale_targets(targets, lvl).to_csv(out / TARGETS, index=False)
-    (out / RECORD).write_text(json.dumps({
-        "harvest_level": lvl.name, "multiplier": lvl.multiplier, "label": lvl.label,
-        "base_run": str(run_dir), "base_targets": str(Path(targets_path).resolve()),
-        "linked_inputs": linked}, indent=2) + "\n")
-    log.info("scenario %s (x%g): %s, %d inputs linked", lvl.name, lvl.multiplier, out, len(linked))
+    record = {"scenario": folder, "harvest_level": lvl.name, "multiplier": lvl.multiplier,
+              "label": lvl.label if lim is None else lim.label,
+              "base_run": str(run_dir), "base_targets": str(Path(targets_path).resolve()),
+              "linked_inputs": linked}
+    if lim is not None:
+        record["practice_limit"] = lim.name
+        record["excluded_prescriptions"] = {k: list(v) for k, v in lim.exclude.items()}
+    (out / RECORD).write_text(json.dumps(record, indent=2) + "\n")
+    log.info("scenario %s (x%g): %s, %d inputs linked", folder, lvl.multiplier, out, len(linked))
     return out
 
 
@@ -164,7 +257,7 @@ def _scenario_name(run_dir: Path, ref_name: str) -> tuple[str, float]:
     record = run_dir / RECORD
     if record.exists():
         r = json.loads(record.read_text())
-        return r["harvest_level"], float(r["multiplier"])
+        return r.get("scenario", r["harvest_level"]), float(r["multiplier"])
     return ref_name, 1.0           # the base run itself is the reference
 
 
@@ -182,7 +275,10 @@ def summarize(run_dir: Path, ref_name: str, families: dict[str, PrescriptionFami
     plan = pd.read_csv(Path(run_dir) / PLAN, dtype={"stand_id": str, "PLT_CN": str})
     name, mult = _scenario_name(Path(run_dir), ref_name)
     fam = _families(plan, families)
-    row = {"scenario": name, "multiplier": mult, "run_dir": str(run_dir),
+    record = Path(run_dir) / RECORD
+    lim = json.loads(record.read_text()).get("practice_limit", "") if record.exists() else ""
+    row = {"scenario": name, "multiplier": mult, "practice_limit": lim,
+           "run_dir": str(run_dir),
            "units": len(plan), "acres": float(plan["acres"].sum()),
            "removed_cuft_50yr": float(plan["total_removed_cuft"].sum()),
            "ending_standing_cuft": float(plan["ending_standing_cuft"].sum())}
@@ -208,7 +304,7 @@ def tradeoff_table(rows: list[dict], ref_name: str) -> pd.DataFrame:
                          f"found {len(refs)}")
     ref = refs.iloc[0]
     metrics = [c for c in table.columns
-               if c not in ("scenario", "multiplier", "run_dir", "units")
+               if c not in ("scenario", "multiplier", "practice_limit", "run_dir", "units")
                and pd.api.types.is_numeric_dtype(table[c])]
     for c in metrics:
         table[f"{c}_pct_vs_ref"] = (100.0 * (table[c] - ref[c]) / ref[c]) if ref[c] else float("nan")
@@ -254,14 +350,18 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="cmd")
     prep = sub.add_parser("prepare", help="a scenario folder with scaled targets")
     prep.add_argument("run_dir", type=Path)
-    prep.add_argument("--level", required=True)
+    prep.add_argument("--level", default=None, help="harvest level (default: the reference)")
+    prep.add_argument("--limit", default=None, help="practice limit, from axes.practice_limit")
     prep.add_argument("--targets", type=Path, required=True, help="the base TPO target table")
     cmp_ = sub.add_parser("compare", help="tradeoff tables across scheduled scenario folders")
     cmp_.add_argument("run_dirs", type=Path, nargs="+")
     cmp_.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.cmd == "prepare":
-        prepare(args.run_dir, level(args.level), args.targets)
+        if args.level is None and args.limit is None:
+            parser.error("prepare needs --level, --limit or both")
+        prepare(args.run_dir, level(args.level or reference_level()), args.targets,
+                limit(args.limit) if args.limit else None)
     elif args.cmd == "compare":
         dirs = [d for d in args.run_dirs if (d / PLAN).exists()]
         skipped = sorted(set(args.run_dirs) - set(dirs))
@@ -273,6 +373,8 @@ def main(argv: list[str] | None = None) -> None:
         for lvl in harvest_levels().values():
             mark = "  (reference)" if lvl.name == ref else ""
             print(f"{lvl.name:<10} x{lvl.multiplier:<6g} {lvl.label}{mark}")
+        for lim in practice_limits().values():
+            print(f"{lim.name:<10} limit   {lim.label}")
 
 
 if __name__ == "__main__":
