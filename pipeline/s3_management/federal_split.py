@@ -97,7 +97,34 @@ def default_boundary() -> Path:
     if local is None:
         raise FileNotFoundError(f"USFS boundary {declared}: {unavailable_reason(declared)}. "
                                 "Pass --boundary <gdb>.")
-    return Path(local)
+    return openable_gdb(Path(local))
+
+
+def openable_gdb(path: Path) -> Path:
+    """``path``, or its same-named inner folder when R2 stores the gdb one level deeper."""
+    from pipeline.data_access import nested_candidates
+    for cand in nested_candidates(Path(path)):
+        try:
+            pyogrio.list_layers(cand)
+            return cand
+        except Exception:      # pyogrio raises its own DataSourceError family
+            continue
+    raise FileNotFoundError(f"USFS boundary {path} does not open as a geodatabase, nor does "
+                            f"{Path(path) / Path(path).name}. Move it aside and rerun to fetch "
+                            "it again from R2.")
+
+
+def check_coverage(routed: pd.DataFrame, stands: pd.DataFrame) -> None:
+    """Every federal stand in ``stands.csv`` has an override, or the split stops now.
+
+    The scheduler would stop on the same gap (`apply_overrides`), but only after loading the
+    whole landscape; this says so in seconds, naming the units the layer lacks.
+    """
+    federal = set(stands.loc[stands["owner_class"] == "federal", "unit_id"])
+    missing = sorted(federal - set(routed["unit_id"]))
+    if missing:
+        raise ValueError(f"{len(missing)} federal stands in stands.csv are not federal units in "
+                         f"management_units.gpkg, e.g. {missing[:5]}")
 
 
 def apply_overrides(stands: pd.DataFrame, routed: pd.DataFrame) -> pd.DataFrame:
@@ -125,7 +152,7 @@ def main(argv: list[str] | None = None) -> None:
                         "default: the declared one, from the drive or R2")
     p.add_argument("--layer", default=None, help="the boundary's layer, if it has several")
     a = p.parse_args(argv)
-    boundary_path = a.boundary or default_boundary()
+    boundary_path = openable_gdb(a.boundary) if a.boundary else default_boundary()
     units = gpd.read_file(a.run_dir / "management_units.gpkg", layer="units",
                           where=f"OWN_CODE = {FEDERAL_OWN_CODE}",
                           columns=["unit_id", "OWN_CODE", "Acres"])
@@ -133,6 +160,10 @@ def main(argv: list[str] | None = None) -> None:
                              bbox=bbox_in_source_crs(units, boundary_path, a.layer))
     out = split_federal(units, boundary)
     out = out.merge(units[["unit_id", "Acres"]], on="unit_id")
+    stands_csv = a.run_dir / "stands.csv"
+    if stands_csv.exists():
+        check_coverage(out, pd.read_csv(stands_csv, usecols=["unit_id", "owner_class"],
+                                        dtype={"unit_id": str}))
     tmp = a.run_dir / (OVERRIDES + ".tmp")
     out.to_csv(tmp, index=False)
     tmp.replace(a.run_dir / OVERRIDES)

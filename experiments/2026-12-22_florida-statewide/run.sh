@@ -56,23 +56,49 @@ STAGES=("$@")
 log() { printf '\n[%s] %s\n' "$(date '+%F %T')" "$*"; }
 R2_RUN="r2:artemis-r2/data/Artemis_data/runs/$(basename "$RUN")"   # data/index.md: <repo>/data -> Artemis_data/
 
-# Where a declared input is: "local <path>", "r2", or "missing". $1 a data_paths.yaml key path
-# under raw, e.g. "usfs_admin gdb"; a shapefile is judged by its folder, as data_access reads it.
+# Where a declared input is: "local <path>", "r2", "broken <path>" or "missing". $1.. a
+# data_paths.yaml key path under raw, e.g. "usfs_admin gdb"; a shapefile is judged by its
+# folder, as data_access mirrors it. A local copy must open, in its folder or one same-named
+# level down (how R2 stores the USFS gdb): a cached copy that doesn't is
+# moved aside (never deleted) so the stage fetches it again from R2; a drive copy that
+# doesn't is reported as broken.
 input_status() {
   uv run python - "$@" <<'PY'
-import sys
+import sys, time
 from pathlib import Path
+import pyogrio
 from pipeline import data_access as da
 node = da.data_paths()["raw"]
 for k in sys.argv[1:]:
     node = node[k]
-p = Path(node)
-p = p.parent if p.suffix == ".shp" else p
-for cand in (p, da.cache_path(p)):
-    if cand.exists():
+full = Path(node)
+folder = full.parent if full.suffix == ".shp" else full
+def opens(cand):   # in the folder or one same-named level down, as R2 stores some
+    for target in da.nested_candidates(cand, full.name if full.suffix == ".shp" else None):
+        try:
+            if full.suffix == ".shp":
+                pyogrio.read_info(target)
+            else:
+                pyogrio.list_layers(target)
+            return True
+        except Exception:
+            continue
+    return False
+cache = da.cache_path(folder)
+for cand in (folder, cache):
+    if not cand.exists():
+        continue
+    if opens(cand):
         print("local", cand); break
+    if cand == cache:
+        aside = cand.with_name(f"{cand.name}.unreadable-{time.strftime('%Y%m%dT%H%M%S')}")
+        cand.rename(aside)
+        print(f"cached copy {cand} does not open: moved aside to {aside}, to fetch again from R2",
+              file=sys.stderr)
+        continue
+    print("broken", cand); break
 else:
-    print("r2" if da.r2_available() and da.exists(p) else "missing")
+    print("r2" if da.r2_available() and da.exists(folder) else "missing")
 PY
 }
 
@@ -205,6 +231,10 @@ PY
     else
       b=$(input_status usfs_admin gdb)
     fi
+    if [[ "$b" == broken* ]]; then
+      echo "federal split: NOT READY. The drive copy ${b#broken } does not open; fix or move it."
+      exit 1
+    fi
     if [[ "$b" == missing ]]; then
       echo "federal split: NOT READY. The USFS boundary is at"
       echo "  r2:artemis-r2/data/sources/boundaries/BdyAdm_LSRS_AdministrativeForest.gdb,"
@@ -222,8 +252,8 @@ PY
   fi
   local c
   c=$(input_status counties p010g_shp)
-  if [[ "$c" == missing ]]; then
-    echo "county layer: not reachable (R2: $r2), so outputs will skip the presentation figures."
+  if [[ "$c" == missing || "$c" == broken* ]]; then
+    echo "county layer: not usable (${c}; R2: $r2), so outputs will skip the presentation figures."
     echo "  The maps and tables are still made. Once R2 works, run.sh outputs adds the figures."
   else
     echo "county layer: $c"
@@ -264,7 +294,7 @@ outputs() {   # $1 run folder (default the base)
   local dir=${1:-$RUN}
   log "outputs: $dir"
   local figures=canonical
-  [[ "$(input_status counties p010g_shp)" == missing ]] && figures=none
+  case "$(input_status counties p010g_shp)" in missing|broken*) figures=none ;; esac
   uv run python main.py outputs "$dir" --rasters all --qa full --figures "$figures"
 }
 

@@ -263,10 +263,13 @@ def ensure_local(path, dest: Path | None = None, max_fetch_mb: int | None = None
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     logger.info("fetching %s (%.1f MB) -> %s", remote_url(path), size_mb, dest)
-    proc = _run(["rclone", "copyto", remote_url(path), str(dest)], _FETCH_TIMEOUT_S)
-    if proc is None or proc.returncode != 0:
+    partial = _partial(dest)
+    proc = _run(["rclone", "copyto", remote_url(path), str(partial)], _FETCH_TIMEOUT_S)
+    if proc is None or proc.returncode != 0 or not partial.is_file():
         logger.warning("fetch failed: %s", (proc.stderr.strip() if proc else "no output"))
+        partial.unlink(missing_ok=True)
         return None
+    os.replace(partial, dest)       # only a whole copy ever takes the destination's name
     return dest
 
 
@@ -309,13 +312,43 @@ def ensure_local_dir(path, dest: Path | None = None, max_fetch_mb: int | None = 
     if total_mb > cap_mb:
         raise RemoteFetchTooLarge(_too_large_message(url, dest, total_mb, cap_mb).replace("copyto", "copy"))
 
-    dest.mkdir(parents=True, exist_ok=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
     logger.info("mirroring %s (%.1f MB) -> %s", url, total_mb, dest)
-    proc = _run(["rclone", "copy", url, str(dest)], _FETCH_TIMEOUT_S)
-    if proc is None or proc.returncode != 0:
+    partial = _partial(dest)
+    proc = _run(["rclone", "copy", url, str(partial)], _FETCH_TIMEOUT_S)
+    if proc is None or proc.returncode != 0 or not partial.is_dir():
         logger.warning("mirror failed: %s", (proc.stderr.strip() if proc else "no output"))
+        shutil.rmtree(partial, ignore_errors=True)
         return None
+    partial.rename(dest)            # a failed or interrupted mirror never looks complete
     return dest
+
+
+def _partial(dest: Path) -> Path:
+    """A sibling to download into, renamed onto ``dest`` only once the copy succeeded.
+
+    >>> _partial(Path("/x/a.gdb")).name.startswith("a.gdb.partial-")
+    True
+    """
+    return dest.with_name(f"{dest.name}.partial-{os.getpid()}")
+
+
+def nested_candidates(folder: Path, name: str | None = None) -> list[Path]:
+    """Where a mirrored folder's dataset may sit: in it, or one same-named level down.
+
+    Some folders are stored in R2 one level deeper than declared
+    (``sources/boundaries/X.gdb/X.gdb/...``), so a mirror of ``X.gdb`` holds ``X.gdb/X.gdb``.
+    ``name`` is a file inside the dataset (a shapefile's ``.shp``); without it the folder
+    itself is the dataset (a ``.gdb``).
+
+    >>> [str(p) for p in nested_candidates(Path("/c/a.gdb"))]
+    ['/c/a.gdb', '/c/a.gdb/a.gdb']
+    >>> [str(p) for p in nested_candidates(Path("/c/shp_dir"), "x.shp")]
+    ['/c/shp_dir/x.shp', '/c/shp_dir/shp_dir/x.shp']
+    """
+    folder = Path(folder)
+    levels = [folder, folder / folder.name]
+    return [lvl / name for lvl in levels] if name else levels
 
 
 def unavailable_reason(path) -> str:

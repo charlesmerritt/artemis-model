@@ -101,3 +101,21 @@ def test_the_cli_reads_the_boundary_in_its_own_crs(tmp_path, boundary_crs):
     assert sorted(out.index) == ["nf", "off"]
     assert out.loc["nf", "tpo_owner_group"] == "Federal (NF)"
     assert out.loc["off", "tpo_owner_group"] == "Other public"
+
+
+def test_a_federal_stand_missing_from_the_units_layer_stops_the_split():
+    stands = pd.DataFrame({"unit_id": ["a", "b", "c"],
+                           "owner_class": ["federal", "federal", "family"]})
+    fs.check_coverage(pd.DataFrame({"unit_id": ["a", "b"]}), stands)
+    with pytest.raises(ValueError, match="1 federal stands"):
+        fs.check_coverage(pd.DataFrame({"unit_id": ["a"]}), stands)
+
+
+def test_a_gdb_stored_one_level_deeper_is_opened_from_its_inner_folder(tmp_path):
+    outer = tmp_path / "BdyAdm.gdb"
+    outer.mkdir()
+    NF.to_file(outer / "BdyAdm.gdb", driver="OpenFileGDB")
+    assert fs.openable_gdb(outer) == outer / "BdyAdm.gdb"
+    assert fs.openable_gdb(outer / "BdyAdm.gdb") == outer / "BdyAdm.gdb"
+    with pytest.raises(FileNotFoundError, match="does not open"):
+        fs.openable_gdb(tmp_path)

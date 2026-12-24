@@ -56,7 +56,11 @@ def county_layer() -> Path:
     if folder is None:
         raise MissingFigureInput(f"the county maps need the county layer: "
                                  f"{data_access.unavailable_reason(declared)}")
-    return Path(folder) / declared.name
+    for cand in data_access.nested_candidates(Path(folder), declared.name):
+        if cand.exists():
+            return cand
+    raise MissingFigureInput(f"the county maps need the county layer: no {declared.name} in "
+                             f"{folder} or one level down")
 
 
 def county_boundaries(fips: Iterable[str], crs: str) -> gpd.GeoDataFrame:
