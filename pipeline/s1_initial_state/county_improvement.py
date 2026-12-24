@@ -170,7 +170,7 @@ class HoleModel(StrEnum):
 class ObataCoverage(StrEnum):
     """Which Obata (geepipe lastDist) raster a recipe reads."""
     SCENE = "scene"          # the --obata-tif given: FL5's releases read Landsat p17/r39 alone
-    STATEWIDE = "statewide"  # the region's obata.tif: one run per scene, nearest-centre (obata_scenes)
+    REGION = "region"        # the region's obata.tif: one run per scene, nearest-centre (obata_scenes)
 
 
 @dataclass(frozen=True)
@@ -244,11 +244,11 @@ RECIPES = {
     Recipe.V5: RecipeSettings(ConsensusRule.BOOKENDS_OR_OBATA_AND_HANSEN,
                               EvtGatePolicy.AGRICULTURE_ALL_DEVELOPED_PASTURE_QUARRY_V5,
                               DisturbanceWindow.Y2012_2022, min_acres=0.0,
-                              hole_model=HoleModel.ZONES, obata=ObataCoverage.STATEWIDE),
+                              hole_model=HoleModel.ZONES, obata=ObataCoverage.REGION),
 }
 # The bookends' AlphaEarth scores and model, the ownership repaired alongside, the detectors.
 REQUIRED_INPUTS = ("scored", "model", "ownership", "hansen")
-OBATA_INPUT = {ObataCoverage.SCENE: "obata", ObataCoverage.STATEWIDE: "statewide_obata"}
+OBATA_INPUT = {ObataCoverage.SCENE: "obata", ObataCoverage.REGION: "region_obata"}
 ZONE_INPUTS = ("zones", "zone_table", "zone_scored")   # and each zone's model under models/
 REGION_MODEL = "region"                 # zones.csv's model name for the region's own model
 
@@ -380,7 +380,7 @@ class Inputs:
     model: Path | None = None
     ownership: Path | None = None
     obata: Path | None = None    # geepipe lastDist (disturbance year) on the TreeMap grid
-    statewide_obata: Path | None = None   # Region.obata, for ObataCoverage.STATEWIDE
+    region_obata: Path | None = None   # Region.obata, for ObataCoverage.REGION
     hansen: Path | None = None   # band 1 lossyear, band 2 treecover2000, on the TreeMap grid
     zones: Path | None = None        # Region.zones and Region.zone_table, for HoleModel.ZONES
     zone_table: Path | None = None
@@ -398,7 +398,7 @@ class Inputs:
         reads the Earth Engine export the releases read)."""
         region = Region(Path(region_dir))
         return cls(scored=region.scored, model=region.model, ownership=region.ownership,
-                   obata=obata, statewide_obata=region.obata, hansen=hansen or region.hansen,
+                   obata=obata, region_obata=region.obata, hansen=hansen or region.hansen,
                    zones=region.zones,
                    zone_table=region.zone_table, zone_scored=region.zone_scored, **paths)
 
@@ -1086,7 +1086,7 @@ def run_manifest(total: dict, inputs: Inputs) -> dict:
     return {"counties": total["counties"], "recipe": total.get("recipe"), "rule": total["rule"],
             "disturbance_window": total.get("disturbance_window"),
             "evt_gate": total["evt_gate"]["policy"], "methods": total["methods"],
-            "inputs": {k: None if v is None else str(v) for k, v in read.items()}}
+            "inputs": {k: _logged(v) for k, v in read.items()}}
 
 
 # ── holes before and after ──────────────────────────────────────────────────────────────
@@ -1276,8 +1276,16 @@ def done_counties(out_root: Path, recipe: Recipe, obata: Path | None) -> set[str
         return set()
     rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
     return {r["fips"] for r in rows if r["status"] == "ok" and r.get("recipe") == str(recipe)
-            and "obata" in r and r["obata"] == (None if obata is None else str(obata))
+            and r.get("obata", UNLOGGED) == _logged(obata)
             and (county_dir(out_root, r["fips"]) / "summary.json").exists()}
+
+
+UNLOGGED = object()   # a run log record from before runs logged their Obata raster
+
+
+def _logged(path: Path | None) -> str | None:
+    """A path as the run log and the manifest record it."""
+    return None if path is None else str(path)
 
 
 def peak_rss_gb() -> float:
@@ -1287,8 +1295,7 @@ def peak_rss_gb() -> float:
 def run_county(fips: str, recipe: Recipe, inputs: Inputs, out_root: Path, **options) -> dict:
     """One county, its wall time and peak memory, or its traceback; never raises."""
     t = time.perf_counter()
-    obata = inputs.obata_for(recipe)
-    record: dict = {"fips": fips, "recipe": str(recipe), "obata": None if obata is None else str(obata)}
+    record: dict = {"fips": fips, "recipe": str(recipe), "obata": _logged(inputs.obata_for(recipe))}
     try:
         s = improve_county(fips, inputs, out_root, recipe=recipe, **options)
         record.update(status="ok", added_back_acres=s["added_back_acres"], patches=s["patches"],

@@ -392,7 +392,7 @@ def _run_dir(tmp_path, obata, hansen=None, methods=("obata_disturbance",)):
     return run
 
 
-def test_a_v5_run_is_dated_with_the_statewide_obata_its_manifest_names(tmp_path):
+def test_a_v5_run_is_dated_with_the_region_obata_its_manifest_names(tmp_path):
     mosaic = tmp_path / "fl" / "obata.tif"     # what run_manifest records for v5
     mosaic.parent.mkdir()
     mosaic.write_text("x")
