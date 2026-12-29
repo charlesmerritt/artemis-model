@@ -10,6 +10,9 @@ The ARTEMIS runner: a run directory's stands, through the trajectory library, to
     uv run python -m pipeline.run schedule-merge <run_dir> --targets <csv>
     uv run python -m pipeline.run outputs  <run_dir> [--rasters all|activity|vegetation|none]
                                                      [--qa full|tables|none] [--grid <raster>]
+                                                     [--figures canonical|none]
+                                                     [--figure-years Y ...]
+    uv run python -m pipeline.run fia-evalid --state FIPS [--eval-grp GRP] [--out <csv>]
 
 A run directory holds one landscape. Upstream stages write its inputs:
 
@@ -32,7 +35,9 @@ and runs the FVS keyfiles not yet cached. ``schedule`` selects one trajectory pe
 even-flow targets by simulated annealing (`pipeline.s3_management.annealer`), best of
 ``--restarts``. ``outputs`` (`pipeline.outputs_stage`) joins the plan to its FVS cycles and the
 units layer: the per-unit, per-cycle trajectory table, an activity and a vegetation COG per
-timestep, and the ``qa/outputs/`` report, each part behind its own flag.
+timestep, and the ``qa/outputs/`` report, each part behind its own flag. ``fia-evalid``
+(`pipeline.fia_evalid`) fetches a state's FIA EVALID estimates into the committed table the
+``outputs`` stage compares the plan with; it is the only step that needs the network.
 """
 
 from __future__ import annotations
@@ -268,7 +273,7 @@ def main(argv: list[str] | None = None) -> None:
 
     out = stages.add_parser("outputs", help="the plan's trajectory table, per-timestep maps and QA")
     out.add_argument("run_dir", type=Path)
-    from pipeline.outputs_stage import QaLevel, RasterSet
+    from pipeline.outputs_stage import FigureSet, QaLevel, RasterSet
     out.add_argument("--rasters", default=RasterSet.ALL.value, choices=[r.value for r in RasterSet],
                      help="which per-timestep COGs to write (default: all)")
     out.add_argument("--qa", default=QaLevel.FULL.value, choices=[q.value for q in QaLevel],
@@ -277,6 +282,22 @@ def main(argv: list[str] | None = None) -> None:
     out.add_argument("--grid", type=Path, default=None,
                      help="a raster whose cell size and alignment the maps take; default: the "
                           "leto stage's parent_stands.tif, else the TreeMap snap grid")
+    out.add_argument("--figures", default=FigureSet.NONE.value, choices=[f.value for f in FigureSet],
+                     help="outputs/figures/: the canonical presentation figures, each a PNG and "
+                          "its CSV, with index.html; canonical needs --rasters all or "
+                          "vegetation (default: none)")
+    out.add_argument("--figure-years", type=int, nargs="+", default=None, metavar="YEAR",
+                     help="the calendar years figure A maps, each a cycle's (default: the "
+                          "first, middle and last cycle years)")
+
+    fia = stages.add_parser("fia-evalid", help="a state's FIA EVALID estimates, by county and "
+                                               "for the state, into config/")
+    fia.add_argument("--state", required=True, metavar="FIPS", help="2-digit state FIPS, e.g. 12")
+    fia.add_argument("--eval-grp", default=None, metavar="GRP",
+                     help="EVALIDator evaluation group, e.g. 122025; default: the state's "
+                          "latest with growth accounting")
+    fia.add_argument("--out", type=Path, default=None,
+                     help="default: config/fia_evalid_<state>.csv")
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -286,8 +307,18 @@ def main(argv: list[str] | None = None) -> None:
         build_library(args.run_dir, args.workers, args.layout, args.fvs_bin)
     elif args.stage == "outputs":
         from pipeline import outputs_stage as stage
+        try:
+            stage.check_figure_rasters(stage.RasterSet(args.rasters), stage.FigureSet(args.figures))
+            stage.stage_years(args.figure_years)
+        except (stage.FiguresNeedVegetation, stage.UnknownStageYear) as e:
+            parser.error(str(e))
         stage.run_outputs(args.run_dir, rasters=stage.RasterSet(args.rasters),
-                          qa=stage.QaLevel(args.qa), grid=args.grid)
+                          qa=stage.QaLevel(args.qa), grid=args.grid,
+                          figures=stage.FigureSet(args.figures), figure_years=args.figure_years)
+    elif args.stage == "fia-evalid":
+        from pipeline import fia_evalid
+        log.info("fia-evalid: wrote %s",
+                 fia_evalid.write_table(args.state, args.eval_grp, args.out))
     elif args.stage == "schedule-merge":
         from pipeline import schedule_partition as sp
         from pipeline.s3_management.tpo_nrum import Period

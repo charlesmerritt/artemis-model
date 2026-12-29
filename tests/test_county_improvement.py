@@ -940,11 +940,13 @@ def test_a_region_names_its_zones_by_level_iv_code(tmp_path):
     assert region.zones == tmp_path / "zones.tif"
 
 
-def test_v5_is_v4_with_no_minimum_patch_area_and_a_hole_model_per_zone():
+def test_v5_is_v4_with_all_developed_gated_no_minimum_patch_area_and_a_hole_model_per_zone():
     from pipeline.s1_initial_state.county_improvement import HoleModel
+    from pipeline.s1_initial_state.evt_gate import EvtGatePolicy
 
-    assert (Recipe.V5.rule, Recipe.V5.evt_gate, Recipe.V5.window) == (
-        Recipe.V4.rule, Recipe.V4.evt_gate, Recipe.V4.window)
+    assert (Recipe.V5.rule, Recipe.V5.window) == (Recipe.V4.rule, Recipe.V4.window)
+    assert Recipe.V4.evt_gate is EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4
+    assert Recipe.V5.evt_gate is EvtGatePolicy.AGRICULTURE_ALL_DEVELOPED_PASTURE_QUARRY_V5
     assert Recipe.V5.min_acres == 0.0
     assert Recipe.V5.hole_model is HoleModel.ZONES
     assert {r.hole_model for r in (Recipe.V1, Recipe.V2, Recipe.V3, Recipe.V4)} == {HoleModel.REGION}

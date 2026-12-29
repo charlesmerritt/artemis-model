@@ -97,9 +97,39 @@ def test_v4_lets_the_same_pixels_through_as_v3():
         EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4
 
 
-def test_only_v4_vetoes_patches_at_quarries():
+def test_only_v4_and_v5_veto_patches_at_quarries():
     evt = np.array([[QUARRY[0], 9001]])
     assert QUARRY == (7295,)
-    assert EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4.patch_veto(evt).tolist() == [[True, False]]
-    for policy in set(EvtGatePolicy) - {EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4}:
+    quarry_gates = {EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4,
+                    EvtGatePolicy.AGRICULTURE_ALL_DEVELOPED_PASTURE_QUARRY_V5}
+    for policy in quarry_gates:
+        assert policy.patch_veto(evt).tolist() == [[True, False]]
+    for policy in set(EvtGatePolicy) - quarry_gates:
         assert policy.patch_veto(evt) is None
+
+
+# LF 2022 classes whose EVT_PHYS is "Developed": vegetation in developed and urban settings,
+# which v4 lets through (it blocks only the intensity classes and roads, DEVELOPED_BLOCKED).
+DEVELOPED_VEGETATION = legend(
+    (7916, "Eastern Warm Temperate Urban Evergreen Forest", "Tree", "Developed"),
+    (7918, "Eastern Warm Temperate Urban Herbaceous", "Herb", "Developed"),
+    (7919, "Eastern Warm Temperate Urban Shrubland", "Shrub", "Developed"),
+    (7936, "Eastern Warm Temperate Developed Evergreen Forest", "Tree", "Developed"),
+)
+
+
+def test_v5_is_v4_with_every_developed_physiognomy_class_blocked():
+    rows = pd.concat([LEGEND, DEVELOPED_VEGETATION], ignore_index=True)
+    v4 = set(EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4.eligible_codes(rows))
+    v5 = set(EvtGatePolicy.AGRICULTURE_ALL_DEVELOPED_PASTURE_QUARRY_V5.eligible_codes(rows))
+    assert v4 - v5 == {7916, 7918, 7919, 7936}
+    assert v5 == {9001}
+    assert EvtGatePolicy("evt2022_agriculture_all_developed_pasture_quarry_v5") is \
+        EvtGatePolicy.AGRICULTURE_ALL_DEVELOPED_PASTURE_QUARRY_V5
+
+
+def test_v5_eligibility_rejects_urban_forest_v4_accepts():
+    rows = pd.concat([LEGEND, DEVELOPED_VEGETATION], ignore_index=True)
+    evt = np.array([7936, 7916, 9001])
+    assert eligibility(evt, rows, EvtGatePolicy.AGRICULTURE_DEVELOPED_PASTURE_QUARRY_V4).tolist() == [True, True, True]
+    assert eligibility(evt, rows, EvtGatePolicy.AGRICULTURE_ALL_DEVELOPED_PASTURE_QUARRY_V5).tolist() == [False, False, True]

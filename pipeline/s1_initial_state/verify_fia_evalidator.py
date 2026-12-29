@@ -12,6 +12,10 @@ EVALIDator for the five counties as a single domain returns the correct sampling
 error, which turns out to be large enough to change what the reconciliation can
 legitimately claim.
 
+The API plumbing (:func:`query`, :func:`total_cell`) lives in :mod:`pipeline.fia_evalid`,
+the ``fia-evalid`` step that fetches any state's evaluation group; this record keeps the
+five-county domain and the 2022 group it ran on.
+
 Requires network access; no Earth Engine or /mnt/d dependency.
 """
 
@@ -19,14 +23,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import urllib.parse
-import urllib.request
 from pathlib import Path
 
+from pipeline.fia_evalid import fullreport as query
+from pipeline.fia_evalid import total_cell
 REPO = Path(__file__).resolve().parents[2]
 DATA = REPO / "data/interim/treemap_holes"
 
-API = "https://apps.fs.usda.gov/fiadb-api/fullreport"
 EVAL_GRP = "122022"  # Florida, 2022 evaluation group (EVALID 122201 = EXPCURR)
 ATTRIBUTE_AREA_FOREST = 2  # "Area of forest land, in acres"
 COUNTIES = (3, 23, 47, 121, 125)  # Baker, Columbia, Hamilton, Suwannee, Union
@@ -35,21 +38,6 @@ COUNTIES = (3, 23, 47, 121, 125)  # Baker, Columbia, Hamilton, Suwannee, Union
 TREEMAP_FOREST_ACRES = 1_094_685.7152
 ADD_BACK_ACRES = 75_831.0608
 LOCAL_SQL_ESTIMATE = 1_255_424.0  # what the local FIADB SQLite query returned
-
-
-def query(params: dict) -> dict:
-    url = f"{API}?{urllib.parse.urlencode(params)}"
-    with urllib.request.urlopen(url, timeout=300) as response:
-        payload = response.read().decode()
-    if "Error Page" in payload[:2000]:
-        raise RuntimeError(f"EVALIDator returned an error page for {params}")
-    return json.loads(payload)["EVALIDatorOutput"]
-
-
-def total_cell(output: dict) -> tuple[float, float, int]:
-    """(estimate acres, SE percent, contributing plots) from the Total/Total cell."""
-    cell = next(c for c in output["row"][0]["column"] if c["content"] == "Total")
-    return cell["cellValueNumerator"], cell["cellSE"], int(cell["cellPlotNumerator"])
 
 
 def domain_estimate() -> tuple[float, float, int]:

@@ -108,7 +108,7 @@ It needs `ME_5_Co_Dissolve`, the ME/MA/NH/NY FIA TREE and COND CSVs, and NHDPlus
    - Grouped databases by DB_GROUP: the owner type, or "Riparian".
    - FVS variant SN; FL state code 12.
 5. **Production adapter.** Point `segmentation/cellular_automata.py` and `s4_fvs/build_fvs_inputs.py` at `leto_attributes`, `leto_riparian`, `leto_donors` and the new Stage 4–5 code. Retire `FVS_TREEINIT_PLOT` and the subplot design. Update or replace the tests that pin the old behaviour, e.g. `test_missing_stand_age_falls_back_to_the_aoi_median`.
-6. **Re-run FL5** (`experiments/2026-10-05_fl5-harvest-deck/01–03`) and refresh slide 2 of https://claude.ai/artifact/5L9JQs5wvjHkQ5H7GVr2kf.
+6. **Re-run FL5** (`experiments/2026-10-05_fl5-harvest-deck/01–03`, tag `archive/fl5-leto-stands`) and refresh slide 2 of https://claude.ai/artifact/5L9JQs5wvjHkQ5H7GVr2kf.
 
 **Inputs:**
 

@@ -270,3 +270,97 @@ def test_an_unestablished_donor_counts_its_acres_with_nothing_established():
     effect = establishment_effect(acres, _dead_donor_table(), lists)
     assert effect["total"]["established"] == {"live_tpa": 0.0, "live_ba_ft2_per_ac": 0.0,
                                               "live_trees": 0, "live_ba_ft2": 0}
+
+
+# ── the profile pools, gaps in the patch labels, a donor the tree table lacks ──────────
+
+
+def test_a_group_without_a_profile_borrows_the_nearest_pool_up_the_tree():
+    slash = YoungStandProfile(600.0, 2.5, 12.0, 400, G.LONGLEAF_SLASH)
+    softwood = YoungStandProfile(700.0, 2.0, 11.0, 900, G.SOFTWOOD)
+    every = YoungStandProfile(800.0, 1.5, 9.0, 5000, G.ALL)
+    policy = EstablishmentPolicy(5, D.FOREST_TYPE_PROFILE, {},
+                                 {G.LONGLEAF_SLASH: slash, G.SOFTWOOD: softwood, G.ALL: every})
+    assert policy.profile_for(G.LONGLEAF_SLASH) is slash                 # its own first
+    assert policy.profile_for(G.LOBLOLLY_SHORTLEAF) is softwood          # one pool up
+    assert policy.profile_for(G.OAK_GUM_CYPRESS) is every                # hardwood -> all
+    assert policy.profile_for(G.ALL) is every
+
+
+def test_a_group_with_no_profile_anywhere_up_the_tree_is_an_error():
+    policy = EstablishmentPolicy(5, D.FOREST_TYPE_PROFILE, {},
+                                 {G.LONGLEAF_SLASH: YoungStandProfile(1.0, 1.0, 1.0, 1, G.LONGLEAF_SLASH)})
+    # The message names the last pool reached, not the group asked for.
+    with pytest.raises(KeyError, match="no young-stand profile for all or any pool above it"):
+        policy.profile_for(G.OAK_PINE)
+
+
+def test_a_patch_id_missing_from_the_labels_gets_no_row():
+    donors = np.array([[5, 5, 5, 5, 5]])
+    labels = np.array([[0, 1, 0, 3, 0]])       # no patch 2
+    assignments, unresolved = donor_assignments(donors, labels)
+    assert assignments.index.tolist() == [1, 3]
+    assert assignments["donor_tm_id"].tolist() == ["5", "5"]
+    assert unresolved == []
+
+
+def test_a_donor_the_tree_table_lacks_gets_no_rows_and_no_warning(caplog):
+    keys = pd.DataFrame({"TM_ID": ["55", "77"], "establishment_mode": [M.DONOR_AS_IS] * 2})
+    lists = scaled_establishment_lists(keys, _donor_table(), pd.Series({"55": 142, "77": 142}),
+                                       _policy())
+    assert set(lists["TM_ID"]) == {"55"}
+    assert "no live trees" not in caplog.text
+
+
+def _ring_donors(far_at):
+    """A 12 x 20 grid: patch pixel (5, 10), donor 3 diagonal to it, two donor 9s at ``far_at``."""
+    donors = np.zeros((12, 20), dtype=int)
+    donors[6, 11] = 3
+    for r, c in far_at:
+        donors[r, c] = 9
+    labels = np.zeros((12, 20), dtype=int)
+    labels[5, 10] = 1
+    return donors, labels
+
+
+@pytest.mark.parametrize("far_at", [[(0, 10), (0, 11)], [(11, 10), (11, 11)],
+                                    [(5, 0), (6, 0)], [(5, 19), (6, 19)]],
+                         ids=["above", "below", "left", "right"])
+def test_the_ring_is_clipped_on_every_side_to_its_radius(far_at):
+    donors, labels = _ring_donors(far_at)
+    assignments, unresolved = donor_assignments(donors, labels, ring_radii=(1,))
+    assert assignments.loc[1, "donor_tm_id"] == "3" and unresolved == []
+
+
+def test_a_plot_numbered_1_can_donate_and_an_unreached_patch_is_na():
+    donors = np.array([[1, 0, 0, 0, 0, 0]])
+    labels = np.array([[0, 1, 0, 0, 0, 2]])
+    assignments, unresolved = donor_assignments(donors, labels, ring_radii=(1,))
+    assert assignments.loc[1, "donor_tm_id"] == "1"
+    unreached = assignments.loc[2, "donor_tm_id"]
+    assert pd.isna(unreached) and unreached is not None and unresolved == [2]
+
+
+def test_a_patch_takes_the_stratum_of_its_own_pixels_not_its_bounding_box():
+    labels = np.zeros((3, 3), dtype=int)
+    strata = np.ones((3, 3), dtype=int)                  # S1 around a diagonal S4 patch
+    for i in range(3):
+        labels[i, i], strata[i, i] = 1, 4
+    assignments, _ = donor_assignments(np.full((3, 3), 5), labels, strata=strata)
+    assert assignments.loc[1, "stratum"] == 4
+
+
+def test_a_missing_or_treeless_donor_does_not_stop_the_donors_after_it():
+    dead = _donor_table().assign(TM_ID="66", STATUSCD=2)
+    keys = pd.DataFrame({"TM_ID": ["77", "66", "55"], "establishment_mode": [M.SCALED_YOUNG] * 3})
+    lists = scaled_establishment_lists(keys, pd.concat([dead, _donor_table()]),
+                                       pd.Series({"55": 142, "66": 142, "77": 142}), _policy())
+    assert set(lists["TM_ID"]) == {"55"}
+    assert lists.index.tolist() == list(range(len(lists)))
+
+
+def test_donor_as_is_rows_carry_the_donors_forest_type_group():
+    keys = pd.DataFrame({"TM_ID": ["55", "55"], "establishment_mode": [M.SCALED_YOUNG, M.DONOR_AS_IS]})
+    lists = scaled_establishment_lists(keys, _donor_table(), FORTYPES, _policy())
+    assert (lists["forest_type_group"] == "longleaf_slash").all()
+    assert lists.index.tolist() == list(range(6))

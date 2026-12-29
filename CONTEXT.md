@@ -122,6 +122,12 @@ _Avoid_: Pre-commercial thin, retention harvest (neither is modelled)
 A harvest entry that removes the stand and restarts it at age 0 from an imputed tree list.
 _Avoid_: Clearcut (same thing; use it in prose, not as a config name)
 
+**Prescription family**:
+The kind of management a prescription is, by its harvest entries: no management (none), commercial
+thin (commercial thins and no regeneration harvest, selection included), or regeneration harvest
+(any regeneration harvest). A riparian unit counts as no management whatever its prescription.
+_Avoid_: Regime type, treatment class, management type
+
 **Regime library**:
 The prescriptions an owner class may choose among. `no_management` is always in it.
 _Avoid_: Menu, eligible set, library (unqualified; the trajectory library is FVS output)
