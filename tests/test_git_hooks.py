@@ -100,15 +100,17 @@ def test_a_commit_that_is_not_checked_out_goes_through_untested_and_says_so(repo
     repo.git("commit", "-q", "--allow-empty", "-m", "second")
     result = repo.pre_push(other)
     assert result.returncode == 0, result.stderr
-    assert "tests not run" in result.stderr
-    assert not repo.suite_ran()
+    assert "not checked out" in result.stderr
+    assert not repo.calls.exists()      # nor is this checkout's lockfile held against it
 
 
 def test_the_suite_runs_when_the_checked_out_commit_is_one_of_several(repo):
     other = repo.sha("HEAD")
     repo.git("commit", "-q", "--allow-empty", "-m", "second")
-    assert repo.pre_push(repo.sha("HEAD"), other).returncode == 0
+    result = repo.pre_push(repo.sha("HEAD"), other)
+    assert result.returncode == 0, result.stderr
     assert repo.suite_ran()
+    assert "not checked out" in result.stderr
 
 
 def test_an_annotated_tag_of_the_checked_out_commit_counts_as_it(repo):
@@ -122,6 +124,11 @@ def test_deleting_a_branch_checks_nothing(repo):
     result = repo.pre_push(ZEROS)
     assert result.returncode == 0, result.stderr
     assert not repo.calls.exists()
+
+
+def test_a_branch_with_no_commit_yet_can_still_delete_one(repo):
+    repo.git("checkout", "-q", "--orphan", "fresh")
+    assert repo.pre_push(ZEROS).returncode == 0
 
 
 def test_a_missing_uv_is_not_reported_as_failing_tests(repo):
@@ -151,6 +158,14 @@ def test_session_start_turns_the_hooks_on_in_a_local_checkout(repo):
     assert result.returncode == 0, result.stderr
     assert repo.git("config", "core.hooksPath").stdout.strip() == ".githooks"
     assert not repo.calls.exists()      # building the environment is for the web only
+
+
+@pytest.mark.parametrize("spelling", [".githooks/", "{repo}/.githooks"])
+def test_session_start_knows_the_tracked_hooks_by_any_path(repo, spelling):
+    repo.git("config", "core.hooksPath", spelling.format(repo=repo.path))
+    result = repo.session_start()
+    assert result.returncode == 0, result.stderr
+    assert "will not run" not in result.stderr
 
 
 def test_session_start_keeps_a_hooks_path_someone_chose(repo):

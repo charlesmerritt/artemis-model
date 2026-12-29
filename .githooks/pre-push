@@ -20,7 +20,7 @@ set -euo pipefail
 # Then run the test suite, which pre-commit leaves out to keep commits fast. The suite
 # reads the working tree, so it only runs when that is the commit being pushed: a push
 # from a tree with uncommitted changes to tracked files is refused, and a push that holds
-# only other branches is let through untested, saying so. A push that only deletes
+# only other branches is let through unchecked, saying so. A push that only deletes
 # branches checks nothing. (Untracked files are not looked at: a new module left out of
 # the commit still passes here and fails in CI.)
 # Set ARTEMIS_SKIP_TESTS=1 to bypass when the suite just passed.
@@ -30,9 +30,10 @@ cd "$repo_root"
 
 # Git writes one line per pushed ref on stdin: <local ref> <local sha> <remote ref> <remote sha>.
 # A deleted branch's local sha is all zeros. Run by hand, in a terminal, it checks HEAD.
-head_sha="$(git rev-parse HEAD)"
+head_sha="$(git rev-parse --verify --quiet HEAD || true)"   # empty on a branch with no commit yet
 pushes_commits=0
 pushes_head=0
+pushes_other=0
 if [ -t 0 ]; then
   pushes_commits=1
   pushes_head=1
@@ -41,10 +42,21 @@ else
     [ -n "${local_sha//0/}" ] || continue
     pushes_commits=1
     # A pushed tag object is not itself a commit, so compare what it points to.
-    [ "$(git rev-parse --verify --quiet "${local_sha}^{commit}" || true)" != "$head_sha" ] || pushes_head=1
+    pushed="$(git rev-parse --verify --quiet "${local_sha}^{commit}" || true)"
+    if [ -n "$pushed" ] && [ "$pushed" = "$head_sha" ]; then
+      pushes_head=1
+    else
+      pushes_other=1
+    fi
   done
 fi
 [ "$pushes_commits" = "1" ] || exit 0
+
+# Every check below reads the checked-out commit, so none says anything about another one.
+if [ "$pushes_other" = "1" ]; then
+  printf 'pre-push: lockfile and tests not checked for a pushed commit that is not checked out\n' >&2
+fi
+[ "$pushes_head" = "1" ] || exit 0
 
 fail() {
   printf 'pre-push: %s\n' "$1" >&2
@@ -86,11 +98,6 @@ check_lock() {
 [ "${ARTEMIS_SKIP_LOCK_CHECK:-0}" = "1" ] || check_lock
 
 [ "${ARTEMIS_SKIP_TESTS:-0}" != "1" ] || exit 0
-
-if [ "$pushes_head" != "1" ]; then
-  printf 'pre-push: tests not run: the pushed commit is not the one checked out\n' >&2
-  exit 0
-fi
 
 if ! git diff --quiet HEAD --; then
   printf 'pre-push: uncommitted changes: the tests would check them, not what you are pushing\n' >&2

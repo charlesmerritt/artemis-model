@@ -22,9 +22,11 @@ if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   log "not a git checkout; skipping git hooks and the merge driver"
 else
   hooks_path="$(git config --get core.hooksPath || true)"
-  if [ -z "$hooks_path" ] || [ "$hooks_path" = ".githooks" ]; then
+  if [ -z "$hooks_path" ]; then
     log "enabling tracked git hooks"
     git config core.hooksPath .githooks
+  elif [ "$hooks_path" -ef .githooks ]; then
+    log "tracked git hooks already enabled"
   else
     log "core.hooksPath is '$hooks_path'; leaving it, so the hooks in .githooks will not run"
   fi
