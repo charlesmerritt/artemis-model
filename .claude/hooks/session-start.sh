@@ -16,20 +16,30 @@ log() { printf 'session-start: %s\n' "$1" >&2; }
 # post-merge uv.lock re-resolve, and pre-push (the committed lockfile matches
 # pyproject.toml, then the test suite). Part of the README quickstart; a fresh clone
 # does not pick them up on its own. Set on every checkout, local or web: with them
-# unset locally, a broken docs reference reached CI on six pushes (Nov 9-16).
-log "enabling tracked git hooks"
-git config core.hooksPath .githooks
+# unset locally, a broken docs reference reached CI on six pushes (Nov 9-16). A clone that
+# already points core.hooksPath somewhere else keeps its own setting.
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  log "not a git checkout; skipping git hooks and the merge driver"
+else
+  hooks_path="$(git config --get core.hooksPath || true)"
+  if [ -z "$hooks_path" ] || [ "$hooks_path" = ".githooks" ]; then
+    log "enabling tracked git hooks"
+    git config core.hooksPath .githooks
+  else
+    log "core.hooksPath is '$hooks_path'; leaving it, so the hooks in .githooks will not run"
+  fi
 
-# Merge driver for uv.lock, declared in .gitattributes. Git deliberately
-# refuses to take a driver command from a tracked file — that would let a
-# fetched branch run arbitrary code on merge — so the name in .gitattributes
-# only resolves once the clone maps it to a command here. Same fresh-clone gap
-# as the hooks above, same fix, and listed in the README quickstart alongside
-# it. Without this, .gitattributes is inert and git falls back to the ordinary
-# 3-way merge, so this is a convenience, not a correctness requirement.
-log "registering the uv.lock merge driver"
-git config merge.uv-lock.name "regenerate uv.lock from the merged pyproject.toml"
-git config merge.uv-lock.driver "scripts/merge-uv-lock.sh %O %A %B"
+  # Merge driver for uv.lock, declared in .gitattributes. Git deliberately
+  # refuses to take a driver command from a tracked file — that would let a
+  # fetched branch run arbitrary code on merge — so the name in .gitattributes
+  # only resolves once the clone maps it to a command here. Same fresh-clone gap
+  # as the hooks above, same fix, and listed in the README quickstart alongside
+  # it. Without this, .gitattributes is inert and git falls back to the ordinary
+  # 3-way merge, so this is a convenience, not a correctness requirement.
+  log "registering the uv.lock merge driver"
+  git config merge.uv-lock.name "regenerate uv.lock from the merged pyproject.toml"
+  git config merge.uv-lock.driver "scripts/merge-uv-lock.sh %O %A %B"
+fi
 
 # Local checkouts already have a working environment; only the ephemeral web
 # container needs building from scratch.

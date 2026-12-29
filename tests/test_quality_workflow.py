@@ -39,6 +39,7 @@ def _collect(workspace, *paths):
 def test_configured_mutation_workspace_contains_fixtures_and_collects_suite(mutation_workspace):
     # These are inputs the tests read directly, independent of mutmut's configuration.
     for relative in [
+        ".githooks/pre-push",
         "weekly-artifact/2026-09-07/make_offset_library.py",
         "weekly-artifact/2026-09-14/make_timing_library.py",
         "weekly-artifact/2026-09-28/make_converged_plan.py",
