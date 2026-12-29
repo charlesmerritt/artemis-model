@@ -55,8 +55,8 @@ exactly), which is what that function's docstring says it is for.
 
 **Every county except Suwannee lands within ±0.6% of its TPO target in every cycle.** Of the
 owner groups, only `Federal (NF)` does. `Private` runs short in every cycle (−3.60% in 2027,
-−0.32% in 2072), and `Other public` is about 1% short (up to −1.06%, outside ±0.6% in 7 of 10
-cycles). Deviation as % of target, from `deviation_by_cycle.csv`:
+−0.32% in 2072), and `Other public` falls up to 1.06% short (outside ±0.6% in 7 of 10 cycles).
+Deviation as % of target, from `deviation_by_cycle.csv`:
 
 | | 2027 | 2032 | 2037 | 2042 | 2047 | 2052 | 2057 | 2062 | 2067 | 2072 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
