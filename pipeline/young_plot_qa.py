@@ -42,7 +42,7 @@ from pipeline.s1_initial_state.add_back_ids import (
     acres_by,
     young_plot_pixels,
 )
-from pipeline.s1_initial_state.finalize_add_back import ACRES_PER_PIXEL
+from pipeline.s1_initial_state.bookends import ACRES_PER_PIXEL
 from pipeline.s1_initial_state.run_counties import (
     manifest_counties,
     manifest_county_layer,

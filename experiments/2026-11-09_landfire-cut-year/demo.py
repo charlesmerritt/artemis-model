@@ -26,7 +26,7 @@ from rasterio.windows import Window
 from pipeline.s1_initial_state.add_back_ids import AGE_SOURCE_BY_DETECTOR
 from pipeline.s1_initial_state.add_back_stand_age import CutYearDetector, read_cut_year, stand_age
 from pipeline.s1_initial_state.county_improvement import Grid, TreeMapProvenance
-from pipeline.s1_initial_state.finalize_add_back import ACRES_PER_PIXEL
+from pipeline.s1_initial_state.bookends import ACRES_PER_PIXEL
 
 STRIP_ROWS = 2048
 OUT = Path(__file__).parent / "outputs"

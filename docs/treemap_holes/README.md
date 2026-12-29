@@ -605,15 +605,20 @@ uv run python experiments/2026-07-28_16-33-pr9-validation-audit/experiment.py
 # 5. score the AOI server-side, download 30 m raster    (Earth Engine)
 uv run python -m pipeline.s1_initial_state.embed_holes apply --tiles 6
 # 6. final add-back mask + acreage report               (local)
-uv run python -m pipeline.s1_initial_state.finalize_add_back
+#    retired: county_improvement decides the add-back now, per county or state
 # 7. external validation of S3 against LCMS             (Earth Engine)
-uv run python -m pipeline.s1_initial_state.validate_s3_lcms
+#    retired: git show 0611661:pipeline/s1_initial_state/validate_s3_lcms.py
 # 8. verify the FIA figure against the public EVALIDator API   (network)
 uv run python -m pipeline.s1_initial_state.verify_fia_evalidator
 # figures + report_values.json
-uv run python -m pipeline.s1_initial_state.make_report_figures
+#    retired: git show 0611661:pipeline/s1_initial_state/make_report_figures.py
 uv run pytest tests/ -q
 ```
+
+Steps 6, 7 and the figures produced this report and were retired with the five-county
+procedure. The raster repair is ``pipeline/s1_initial_state/county_improvement.py`` on a
+set of counties or a state; steps 1-5 survive as the per-region hole-model refit in
+``pipeline/s1_initial_state/region_inputs.py``.
 
 **Inspecting the mask interactively.** Figure 10 shows both Earth Engine surfaces
 statically. To pan them over high-resolution imagery — which is how you actually

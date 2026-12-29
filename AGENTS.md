@@ -45,6 +45,13 @@ county. In the East, though, each county's owner split is its FIA survey unit's,
 removals: Florida has four share vectors, one per unit. Never score a county's owner groups
 against it. `MCFVOL` is thousand cuft. See `docs/architecture/statewide-scheduling.md` §0, §3.2.
 
+### The AlphaEarth hole model is regional; Obata covers one Landsat scene
+`county_improvement` reads one region folder (`--region-dir`, written by `region_inputs`): strata,
+Hansen, ownership, `hole_model.json` and its scores. Never run a region on another's model:
+Florida's (fit on FL5 only) passes no Maine pixel. Obata reads 0 off Landsat p17/r39, so v4 is
+bookends only there. Warp Hansen with `region_inputs` (exact centres); `gdalwarp` defaults moved
+2% of Maine's treecover pixels.
+
 ### Mutation runs require successful collection and a fresh cache
 After collection fails or tests change, rebuild the `mutants/` workspace before measuring.
 `scripts/quality.py mutate` can exit successfully with an undefined score after failure;
@@ -86,14 +93,6 @@ We are using regular FVS, not climate FVS, but most of the methods are similar. 
 Optimization in this sense is wrt to even woodflow as based on the TPO reporting in config.
 
 ## Agentic principles
-Close the loop, verify code rather than relying on plaintext assumptions or out of context code.
-
-Enums over booleans always, as they are extensible!
-
-Use test-driven development, for any given feature, write a failing test, then implement the feature to pass the test.
-
-Automated quality gauntlets to generate code, a specifier subagent defines requirements of the code, a coder subagent implements that spec, a cleaner fixes mess and reduces unnecessary complexity, and a hardener which runs mutation testing.
-
-Lean on rigorous CI/CD for deterministic tests for code quality. Code that doesn't meet the quality threshold doesn't merge. Full scale mutation testing (something like https://github.com/unclebob/clj-mutate). Use hard metrics like CRAP score (Change Risk Anti-Patterns) which combine test coverage and cyclomatic complexity. Enforce dependency structures as defined only by the human architect. Birth and death lifecycle for agents to optimize for the "smart zone" of the context window between 0-250k tokens. If the context window exceeds 250k tokens, stop, don't implement any code changes, and suggest a new session to begin. Lean on Agile iteration, not spec-driven development. Agents handle small stories/sprints, followed by manual and automated reorganization. 
+General working principles: `~/Projects/home/AGENTS.md`.
 
 Record critical gotchas in the above "gotchas" section.

@@ -16,7 +16,7 @@ from affine import Affine
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pipeline.s1_initial_state import embed_holes, score_holes_statewide, statewide_repair
+from pipeline.s1_initial_state import bookends, embed_holes, score_holes_statewide
 
 
 # ---- the threshold gate -------------------------------------------------------------------
@@ -34,9 +34,9 @@ def test_gated_add_back_keeps_unconditional_strata_regardless_of_scores():
     strata[4:8] = 3  # S3
     scored = np.full((2, rows, cols), 0, dtype=np.uint16)  # prob 0, sim -1 everywhere
     hole = strata > 0
-    gate = statewide_repair.GatedScores(
+    gate = bookends.GatedScores(
         similarity_threshold=0.9, decision_threshold=0.5)
-    add_back = statewide_repair.scored_add_back(strata, hole, scored, gate)
+    add_back = bookends.scored_add_back(strata, hole, scored, gate)
     assert add_back[:4].all()          # S1: unconditional, low scores cannot veto
     assert not add_back[4:8].any()     # S3: below both thresholds stays a hole
 
@@ -54,19 +54,19 @@ def test_gated_add_back_accepts_conditional_strata_only_on_both_thresholds():
         out[1] = round((sim + 1) * embed_holes.SCORE_SCALE)
         return out
 
-    gate = statewide_repair.GatedScores(
+    gate = bookends.GatedScores(
         similarity_threshold=0.9, decision_threshold=0.5)
 
-    pass_both = statewide_repair.scored_add_back(
+    pass_both = bookends.scored_add_back(
         strata, np.ones((rows, cols), bool), scored_for(0.8, 0.95), gate)
     assert pass_both[0:3].all() and pass_both[3:6].all()
 
-    sim_only = statewide_repair.scored_add_back(
+    sim_only = bookends.scored_add_back(
         strata, np.ones((rows, cols), bool), scored_for(0.2, 0.95), gate)
     assert not sim_only[0:3].any() and not sim_only[3:6].any()
 
     # S2 stays unconditional whatever the scores say.
-    assert statewide_repair.scored_add_back(
+    assert bookends.scored_add_back(
         strata, np.ones((rows, cols), bool), scored_for(0.0, 0.0), gate)[6:9].all()
 
 
@@ -77,7 +77,7 @@ def test_gated_add_back_applies_the_mmu_and_respects_the_hole_mask():
     sim = np.full((rows, cols), 0.95)
     scored = np.stack([np.round(prob * embed_holes.SCORE_SCALE),
                        np.round((sim + 1) * embed_holes.SCORE_SCALE)]).astype(np.uint16)
-    gate = statewide_repair.GatedScores(
+    gate = bookends.GatedScores(
         similarity_threshold=0.9, decision_threshold=0.5)
 
     # An isolated pixel passes both thresholds but falls to the 5 ac MMU;
@@ -86,7 +86,7 @@ def test_gated_add_back_applies_the_mmu_and_respects_the_hole_mask():
     hole_masked[7, 0] = True
     hole_masked[0:6, 0:6] = True
     hole_masked[8:15, 8:15] = True
-    out = statewide_repair.scored_add_back(
+    out = bookends.scored_add_back(
         strata, hole_masked, scored, gate, min_acres=5.0)
     assert out[0:6, 0:6].all() and out[8:15, 8:15].all()
     assert out.sum() == 36 + 49  # both blocks survive, the lone pixel does not
@@ -278,3 +278,67 @@ def test_tile_fetch_holds_its_deadline(tmp_path, monkeypatch, pause):
         score_holes_statewide._fetch("fake://tile", dest, attempts=1, timeout_s=0.3)
     assert time.monotonic() - start < 2.0
     assert not dest.exists()
+
+
+# ── retrying a tile download ────────────────────────────────────────────────────────────
+
+import urllib.error  # noqa: E402
+
+
+@pytest.fixture
+def flaky(monkeypatch):
+    """``_download`` answers from a script: an exception to raise or bytes to return."""
+    script, sleeps, calls = [], [], []
+
+    def download(url, timeout_s):
+        calls.append((url, timeout_s))
+        step = script.pop(0)
+        if isinstance(step, BaseException):
+            raise step
+        return step
+
+    monkeypatch.setattr(score_holes_statewide, "_download", download)
+    monkeypatch.setattr(score_holes_statewide.time, "sleep", sleeps.append)
+    return script, sleeps, calls
+
+
+def _http(code):
+    return urllib.error.HTTPError("fake://tile", code, "status", {}, None)
+
+
+def test_transient_failures_retry_with_a_doubling_backoff_then_write_the_tile(tmp_path, flaky, capsys):
+    script, sleeps, calls = flaky
+    script += [_http(503), _http(429), urllib.error.URLError("reset"), TimeoutError("slow"), b"tif"]
+    dest = tmp_path / "tile.tif"
+    score_holes_statewide._fetch("fake://tile", dest, attempts=5, timeout_s=7)
+    assert dest.read_bytes() == b"tif"
+    assert sleeps == [5.0, 10.0, 20.0, 40.0]
+    assert calls == [("fake://tile", 7)] * 5               # every attempt gets the full deadline
+    assert "attempt 1 failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("code", [400, 403, 404])
+def test_a_client_error_other_than_429_is_raised_at_once(tmp_path, flaky, code):
+    script, sleeps, _ = flaky
+    script += [_http(code), b"never"]
+    with pytest.raises(urllib.error.HTTPError) as err:
+        score_holes_statewide._fetch("fake://tile", tmp_path / "t.tif")
+    assert err.value.code == code and sleeps == []
+    assert not (tmp_path / "t.tif").exists()
+
+
+def test_the_last_attempts_failure_is_raised_and_the_backoff_caps_at_two_minutes(tmp_path, flaky):
+    script, sleeps, calls = flaky
+    script += [_http(500)] * 8
+    with pytest.raises(urllib.error.HTTPError):
+        score_holes_statewide._fetch("fake://tile", tmp_path / "t.tif", attempts=8)
+    assert sleeps == [5.0, 10.0, 20.0, 40.0, 80.0, 120.0, 120.0]
+    assert len(calls) == 8 and not (tmp_path / "t.tif").exists()
+
+
+def test_a_single_attempt_never_sleeps(tmp_path, flaky):
+    script, sleeps, _ = flaky
+    script += [_http(503)]
+    with pytest.raises(urllib.error.HTTPError):
+        score_holes_statewide._fetch("fake://tile", tmp_path / "t.tif", attempts=1)
+    assert sleeps == []

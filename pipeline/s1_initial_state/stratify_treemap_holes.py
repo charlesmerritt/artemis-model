@@ -155,8 +155,8 @@ def hole_universe(band: np.ndarray, nodata: float | int | None) -> np.ndarray:
     ``band != nodata`` compare against ``None`` element-wise — an all-True array,
     i.e. the whole rectangular bounding box instead of the in-AOI holes. That is
     the 3x overstatement documented for ``TreeMap_Holes_CopyRaster`` in
-    ``docs/treemap_holes/README.md``, so fail closed as ``make_report_figures``
-    already does rather than silently stratifying land outside the AOI.
+    ``docs/treemap_holes/README.md``, so fail closed rather than silently
+    stratifying land outside the AOI.
     """
     if nodata is None or not np.isfinite(nodata):
         raise ValueError(

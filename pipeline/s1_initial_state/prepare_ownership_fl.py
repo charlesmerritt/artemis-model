@@ -13,8 +13,8 @@ produces a *prepared* layer: the classes are exactly the published ones, on
 the right grid. The ownership repair is a separate stage; nothing here changes
 a class.
 
-Output: ``data/processed/statewide_repair/us_forest_ownership_fl.tif``
-plus the raster's VAT DBF sidecar.
+Output: ``--out`` on the grid of ``--grid-tif`` (a region's ``us_forest_ownership.tif``,
+:mod:`region_inputs`), plus the raster's VAT DBF sidecar.
 """
 
 from __future__ import annotations
@@ -29,14 +29,13 @@ import rasterio
 import rasterio.warp
 from rasterio.windows import Window, from_bounds
 
-from pipeline.s1_initial_state.finalize_add_back import ACRES_PER_PIXEL
+from pipeline.s1_initial_state.bookends import ACRES_PER_PIXEL
 from pipeline.spatial_ref import project_crs
-from pipeline.s1_initial_state.statewide_repair import CACHE, OUT_DIR
 from pipeline.s3_management.owner_classes import load_ownership_policy
 
+CACHE = Path(__file__).resolve().parents[2] / "data/r2_cache"
 OWNERSHIP_TIF = CACHE / "RDS-2025-0045/Data/US_forest_ownership.tif"
 OWNERSHIP_VAT = CACHE / "RDS-2025-0045/Data/US_forest_ownership.tif.vat.dbf"
-GRID_TIF = OUT_DIR / "treemap2022_fl_repaired.tif"
 
 
 def reproject_tile(src_path: Path, tile: Window, grid_transform, dst: np.ndarray) -> None:
@@ -90,9 +89,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ownership-tif", type=Path, default=OWNERSHIP_TIF)
     parser.add_argument("--ownership-vat", type=Path, default=OWNERSHIP_VAT)
-    parser.add_argument("--grid-tif", type=Path, default=GRID_TIF,
+    parser.add_argument("--grid-tif", type=Path, required=True,
                         help="any raster defining the target grid window")
-    parser.add_argument("--out", type=Path, default=OUT_DIR / "us_forest_ownership_fl.tif")
+    parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--tile", type=int, default=2048)
     args = parser.parse_args()
 

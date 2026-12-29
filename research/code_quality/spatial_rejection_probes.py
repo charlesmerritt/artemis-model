@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from pipeline.s1_initial_state import leto_initial_state, statewide_repair, score_holes_statewide  # noqa: E402
+from pipeline.s1_initial_state import bookends, leto_initial_state, score_holes_statewide  # noqa: E402
 from pipeline.s1_initial_state.segmentation import artifacts, boundary_overlay, comparison, cellular_automata  # noqa: E402
 
 BASELINE = "066aee6"
@@ -25,7 +25,7 @@ def load_test(filename):
     return module
 
 parity=load_test('test_s1_leto_parity.py')
-repair=load_test('test_statewide_repair.py')
+repair=load_test('test_bookends.py')
 tiles=load_test('test_score_holes_statewide.py')
 boundary=load_test('test_s1_boundary_overlay.py')
 artifact=load_test('test_s1_segmentation_artifacts.py')
@@ -64,10 +64,10 @@ probe('imputed MU_ID remains donor identity', parity.test_nearest_imputation_mat
       parity,'impute_missing_tree_rows', compiled_mutant(leto_initial_state.impute_missing_tree_rows,
       'donor_trees["MU_ID"] = missing_id','donor_trees["MU_ID"] = donor_id'))
 probe('logged regrowth assigned S2 rather than S1', repair.test_stratify_block_classifies_each_history_with_its_vintage_legend,
-      repair,'stratify_block', compiled_mutant(statewide_repair.stratify_block,
+      repair,'stratify_block', compiled_mutant(bookends.stratify_block,
       'out[logged16 & tree24] = 1','out[logged16 & tree24] = 2'))
 probe('2024 forest classified with 2016 legend', repair.test_stratify_block_classifies_each_history_with_its_vintage_legend,
-      repair,'stratify_block', compiled_mutant(statewide_repair.stratify_block,
+      repair,'stratify_block', compiled_mutant(bookends.stratify_block,
       'tree24 = np.isin(evt24, codes24.tree)','tree24 = np.isin(evt24, codes16.tree)'))
 probe('tile row budget grows by one', tiles.test_strata_grid_tiles_split_into_2d_tiles_within_budget_and_width,
       score_holes_statewide,'grid_tiles', compiled_mutant(score_holes_statewide.grid_tiles,

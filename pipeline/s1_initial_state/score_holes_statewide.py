@@ -1,10 +1,9 @@
-"""Run the fitted Stage A / Stage B model over the STATEWIDE hole universe.
+"""Run a region's fitted Stage A / Stage B model over its whole hole universe.
 
-``embed_holes.run_apply`` is the AOI version of this. The statewide variant is
-the same server-side evaluation, but tiled over the exact grid of the
-statewide strata raster (:mod:`statewide_repair`'s output), because
-``finalize_add_back.decide`` requires the scored raster and the strata raster
-to share shape, CRS and transform bit-for-bit.
+``embed_holes.run_apply`` is the AOI version of this. The regional variant is
+the same server-side evaluation, tiled over the exact grid of the region's
+strata raster (:mod:`region_inputs` writes it), so the scores land on the
+TreeMap lattice the county runs read them on. The model is fitted per region.
 
 Every tile request stays under Earth Engine's ~50 MB download ceiling: two
 uint16 bands at 30 m mean ``max_tile_pixels`` bounds the pixel count per tile.
@@ -15,7 +14,8 @@ Leakage rule: the model's feature year must be <= 2022 (same enforced cap as
 Usage
 -----
     uv run python -m pipeline.s1_initial_state.score_holes_statewide \\
-        --strata-tif data/processed/statewide_repair/treemap_strata_fl.tif
+        --model-json <region>/hole_model.json --strata-tif <region>/treemap_strata.tif \\
+        --out-tif <region>/hole_prob_similarity.tif
 """
 
 from __future__ import annotations
@@ -40,11 +40,9 @@ from pipeline.s1_initial_state.embed_holes import (
     tile_download_params,
 )
 from pipeline.spatial_ref import project_crs
-from pipeline.s1_initial_state.statewide_repair import OUT_DIR as STRATA_DEFAULT
 
 REPO = Path(__file__).resolve().parents[2]
 DATA_DIR = REPO / "data/interim/treemap_holes"
-DEFAULT_STRATA = STRATA_DEFAULT / "treemap_strata_fl.tif"
 DEFAULT_MODEL = DATA_DIR / "hole_model.json"
 DEFAULT_OUT = DATA_DIR / "hole_prob_similarity_statewide.tif"
 
@@ -239,7 +237,7 @@ def score_statewide(model_json: Path, strata_tif: Path, out_tif: Path,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-json", type=Path, default=DEFAULT_MODEL)
-    parser.add_argument("--strata-tif", type=Path, default=DEFAULT_STRATA)
+    parser.add_argument("--strata-tif", type=Path, required=True)
     parser.add_argument("--out-tif", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--max-tile-pixels", type=int, default=DEFAULT_MAX_TILE_PIXELS)
     parser.add_argument("--max-tile-width", type=int, default=2_000)
