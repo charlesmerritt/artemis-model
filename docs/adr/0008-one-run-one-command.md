@@ -2,7 +2,7 @@
 
 **Status:** proposed, 2026-12-04; clarified after review, 2026-12-29. Once accepted, it amends
 ADR 0004: that ADR's one `leto` stage becomes four (`repair`, `veg`, `ca`, `inventory`). Its
-per-county work, plot layout and unknown-owner rules stand.
+per-county work, plot layout, input and unknown-owner rules stand.
 
 A **run** is one landscape in one folder, taken through LETO's stages `repair → veg → ca →
 inventory` and ARTEMIS's `library → schedule → outputs` by `artemis run <run>`, from a `run.yaml` that says what the run is
@@ -11,8 +11,9 @@ partition). Machine facts (data root, FVS binary) stay out of it, and a flag ove
 one call without writing back.
 
 What is expensive and shared is cached outside the run. **Region inputs** (FIA extract,
-hydrography, grid and hole strata, the calibrated hole methods, ownership, TPO targets) are
+hydrography, grid and hole strata, the calibrated hole methods, ownership) are
 built once per region, normally a state, by `artemis leto prep` into `data/regions/<state>/`.
+TPO targets are not among them: they are small and committed, in `config/tpo_targets_<state>.csv`.
 The raster repair is cached there too, per county and recipe (`repair/<recipe>/<FIPS>/`). A
 run's `repair` stage only makes sure its counties exist under its recipe and stitches them into
 `<run>/repair/`, so a county is repaired once however many runs read it, and the run still holds

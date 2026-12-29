@@ -165,5 +165,6 @@ _Avoid_: Run (unqualified), simulation
 
 **Region inputs**:
 What every run in one region reads, built once per region (normally a state): its FIA extract,
-hydrography, calibrated hole methods, ownership, TPO targets, and its county repairs.
-_Avoid_: Region folder, inputs (unqualified)
+hydrography, calibrated hole methods, ownership, and its county repairs. They are kept in the
+region folder.
+_Avoid_: Inputs (unqualified)
