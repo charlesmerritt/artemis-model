@@ -53,8 +53,10 @@ The 10.61 → 0.0767 figure is like-for-like: both were recomputed here with
 (`weekly-artifact/2026-09-14/constraint_violations.csv` reproduces 10.613808556566315
 exactly), which is what that function's docstring says it is for.
 
-**Every dimension lands within ±0.6% of its TPO target in every cycle except Suwannee
-county.** Deviation as % of target, from `deviation_by_cycle.csv`:
+**Every county except Suwannee lands within ±0.6% of its TPO target in every cycle.** Of the
+owner groups, only `Federal (NF)` does. `Private` runs short in every cycle (−3.60% in 2027,
+−0.32% in 2072), and `Other public` is about 1% short (up to −1.06%, outside ±0.6% in 7 of 10
+cycles). Deviation as % of target, from `deviation_by_cycle.csv`:
 
 | | 2027 | 2032 | 2037 | 2042 | 2047 | 2052 | 2057 | 2062 | 2067 | 2072 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -68,14 +70,18 @@ county.** Deviation as % of target, from `deviation_by_cycle.csv`:
 | Private | −3.60 | −3.52 | −3.31 | −2.98 | −2.54 | −2.31 | −2.02 | −1.76 | −0.81 | −0.32 |
 
 (`Suwanee`, one 'n' — the TPO workbook's spelling, carried through
-`pipeline.s3_management.tpo_targets`.)
+`pipeline.s3_management.tpo_targets`. `plan.csv.gz` spells its `county` `Suwannee`, so map it
+with `annealer.TPO_COUNTY_SPELLING` before joining the two files.)
 
 This changes what the pilot's shortfall means. On 2026-09-14 the plan missed by a roughly
 constant 27–45% in every cycle, read there — correctly for that landscape — as "a supply
 statement about the five-county pilot rather than a scheduling artifact". On the LETO
 landscape the shortfall is **not landscape-wide**: the whole landscape-level gap (−3.4% in
-2027 closing to −0.3% in 2072) is Suwannee, which is also why `Private` carries the only
-owner-group shortfall. 2026-09-14 already named Suwannee cycle 1 as one of its three provably
+2027 closing to −0.3% in 2072) is Suwannee, and `Private`'s shortfall is nearly the same
+volume (12.8 M ft³ of Suwannee's 13.0 M in 2027). `Other public`'s gap is small (at most
+0.24 M ft³ a cycle) and is not explained here. The narrowing toward 2072 may be a horizon-end
+effect, since the last cycles carry no later cost, so it does not show that Suwannee becomes
+sustainable. 2026-09-14 already named Suwannee cycle 1 as one of its three provably
 unreachable targets, ceiling 81% of target; it is still the binding one, now with 4× the
 stands and 33.8 options each.
 
@@ -126,13 +132,15 @@ entries over the 50 years (modal 1 or 2).
   shrinking a menu silently.
 * **Minimum harvest age holds at entry.** 4,309 stands cut in cycle 1 (2027); the youngest
   carries inventory age 10, i.e. **exactly 15 at entry** — `harvest_eligibility`'s
-  `minimum_age_years: 15` applied to the entry year, not the inventory year.
+  `minimum_age_years: 15` applied to the entry year, not the inventory year (2022). The ages come
+  from the run's `stands.csv` on R2; `plan.csv.gz` has no age column, so the files here alone
+  cannot reproduce this check.
 * **FIA control numbers survive.** `PLT_CN` is a string end to end — 46,125 stands carry one
   of 408 distinct FIA donor plots, at 14 and 15 digits, never a float. The 3,238 young-plot
   stands carry `Y`-prefixed ADR 0003 ids instead, so a young plot can never be mistaken for
   an FIA plot in a join.
 * **The plan reconciles with its own violation vector** to 3.3 × 10⁻⁷ ft³: summing
-  `cuft_cycle_1…10` by TPO county reproduces `deviation_by_cycle.csv`'s `volume_cuft`.
+  `cuft_cycle_1…10` by TPO county (spelling mapped as above) reproduces `deviation_by_cycle.csv`'s `volume_cuft`.
 
 ## Files
 
