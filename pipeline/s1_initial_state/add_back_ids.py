@@ -264,9 +264,12 @@ def run_detectors(run_dir: Path, obata: Path | None,
                   hansen: Path | None) -> tuple[Path | None, Path | None]:
     """The detector rasters that date a run's pixels: every detector the run used.
 
-    A raster passed in wins. A detector the run's ``manifest.json`` says ran, and that was
-    not passed, falls back to the manifest's input path; if that is gone, it is an error,
-    since without it every pixel only that detector dates would take a stratum median.
+    A detector the run's ``manifest.json`` says ran, and that was not passed, falls back to
+    the manifest's input path; if that is gone, it is an error, since without it every pixel
+    only that detector dates would take a stratum median. A raster passed in is used only
+    where the manifest's is not here (a moved data root): passing another raster while the
+    run's own is here is an error, since the pixels would be dated by a raster that did not
+    choose them (a v5 run read the region's statewide obata.tif, not ``--obata-tif``).
     A run folder without a manifest dates with what it is given.
     """
     given = {"obata": obata, "hansen": hansen}
@@ -275,9 +278,15 @@ def run_detectors(run_dir: Path, obata: Path | None,
         return obata, hansen
     manifest = json.loads(manifest_path.read_text())
     for method, (name, flag) in DETECTOR_INPUTS.items():
-        if manifest.get("methods", {}).get(method) != "run" or given[name] is not None:
+        if manifest.get("methods", {}).get(method) != "run":
             continue
         recorded = manifest["inputs"].get(name)
+        if given[name] is not None:
+            if recorded is not None and Path(recorded).exists() \
+                    and Path(recorded).resolve() != given[name].resolve():
+                raise ValueError(f"the run chose its pixels with {recorded}, so its cut years "
+                                 f"must come from it too: drop {flag} {given[name]}")
+            continue
         if recorded is None or not Path(recorded).exists():
             raise ValueError(f"the run used {method}, so its cut years must too: pass {flag} "
                              f"(the manifest's {recorded} is not here)")

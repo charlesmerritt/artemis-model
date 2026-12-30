@@ -1,5 +1,7 @@
 """The simulated-annealing trajectory selector, on landscapes small enough to solve by hand."""
 
+import gc
+
 import pandas as pd
 import pytest
 
@@ -273,3 +275,25 @@ def test_anneal_under_when_frozen_still_finds_the_zero_deviation_plan():
     cfg["anneal"] = {**cfg["anneal"], "stall_rule": "when_frozen", "frozen_accept_rate": 0.1}
     res = A.anneal(land, A.Objective(land, _caps(), cfg), cfg, seed=7, initial=[0, 0])
     assert res["choice"] == [1, 1] and res["objective"] == pytest.approx(0.0)
+
+
+def test_attribute_lookup_survives_a_reused_frame_id():
+    """A cache entry left by a collected frame must not answer for a new frame at its id.
+
+    Forced here by planting the dead frame's entry under the new frame's id, the state an
+    allocator reusing the address produces (it did, in tests/test_schedule_partition.py).
+    """
+    first = pd.DataFrame({"unit_id": ["U1"], "county": ["Baker"]})
+    assert A._attr_lookup(first, "county") == {"U1": "Baker"}
+    second = pd.DataFrame({"unit_id": ["U1"], "county": ["Union"]})
+    A._LOOKUPS[(id(second), "county")] = A._LOOKUPS[(id(first), "county")]
+    assert A._attr_lookup(second, "county") == {"U1": "Union"}
+
+
+def test_attribute_lookup_caches_and_forgets_a_collected_frame():
+    stands = pd.DataFrame({"unit_id": ["U1"], "county": ["Baker"]})
+    assert A._attr_lookup(stands, "county") is A._attr_lookup(stands, "county")
+    key = (id(stands), "county")
+    del stands
+    gc.collect()
+    assert key not in A._LOOKUPS

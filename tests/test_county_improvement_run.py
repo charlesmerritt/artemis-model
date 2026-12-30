@@ -136,6 +136,7 @@ def make_region(root: Path, *, strip: bool = False, zoned: bool = False, plot: i
     _tif(region.hansen, np.zeros((2, SIZE, SIZE), dtype=np.uint8))
     obata = root / "obata.tif"
     _tif(obata, np.zeros((SIZE, SIZE), dtype=np.uint16))
+    _tif(region.obata, np.zeros((SIZE, SIZE), dtype=np.uint16))   # v5's statewide mosaic
     if zoned:
         zones = np.ones((SIZE, SIZE), dtype=np.uint16)
         zones[HOLE_S3_HIGH] = 2
@@ -303,7 +304,8 @@ def _bookends_args():
 
 def test_without_detector_rasters_only_bookends_run_and_the_detectors_are_pending(tmp_path):
     inputs, grid = _masks_inputs(tmp_path)
-    masks = ci._method_masks(inputs, grid, *_bookends_args(), DisturbanceWindow.Y2012_2022).masks
+    masks = ci._method_masks(inputs, grid, *_bookends_args(), DisturbanceWindow.Y2012_2022,
+                             inputs.obata).masks
     assert masks[AddBackMethod.BOOKENDS].tolist() == [[True, False, False, False]]
     assert masks[AddBackMethod.OBATA_DISTURBANCE] is None
     assert masks[AddBackMethod.HANSEN_LOSS] is None
@@ -313,11 +315,12 @@ def test_detectors_propose_holes_inside_the_recipe_window(tmp_path):
     inputs, grid = _masks_inputs(tmp_path, obata=[2015, 2011, 2015, 2015],
                                  hansen=[[15, 15, 11, 15], [50, 50, 50, 50]])
     window = DisturbanceWindow.Y2012_2022
-    masks = ci._method_masks(inputs, grid, *_bookends_args(), window).masks
+    masks = ci._method_masks(inputs, grid, *_bookends_args(), window, inputs.obata).masks
     # The last pixel is no hole; the second is cut before the window for Obata, the third for Hansen.
     assert masks[AddBackMethod.OBATA_DISTURBANCE].tolist() == [[True, False, True, False]]
     assert masks[AddBackMethod.HANSEN_LOSS].tolist() == [[True, True, False, False]]
-    published = ci._method_masks(inputs, grid, *_bookends_args(), DisturbanceWindow.PUBLISHED).masks
+    published = ci._method_masks(inputs, grid, *_bookends_args(), DisturbanceWindow.PUBLISHED,
+                                 inputs.obata).masks
     assert published[AddBackMethod.OBATA_DISTURBANCE].tolist() == [[True, True, True, False]]
     assert published[AddBackMethod.HANSEN_LOSS].tolist() == [[True, True, True, False]]
 
@@ -352,18 +355,18 @@ def test_read_on_grid_reads_a_band_list_as_a_stack_and_an_index_as_a_plane(tmp_p
 
 
 def test_a_run_with_no_log_has_done_nothing(tmp_path):
-    assert ci.done_counties(tmp_path, Recipe.V4) == set()
+    assert ci.done_counties(tmp_path, Recipe.V4, Path("o.tif")) == set()
 
 
 def test_done_counties_skips_blank_lines_and_records_without_a_recipe(tmp_path):
     out = tmp_path
     (out / ci.RUN_LOG).write_text(
         json.dumps({"fips": "12001", "status": "ok"}) + "\n\n   \n"
-        + json.dumps({"fips": "12003", "status": "ok", "recipe": "v4"}) + "\n")
+        + json.dumps({"fips": "12003", "status": "ok", "recipe": "v4", "obata": "o.tif"}) + "\n")
     for fips in ("12001", "12003"):
         ci.county_dir(out, fips).mkdir(parents=True)
         (ci.county_dir(out, fips) / "summary.json").write_text("{}")
-    assert ci.done_counties(out, Recipe.V4) == {"12003"}
+    assert ci.done_counties(out, Recipe.V4, Path("o.tif")) == {"12003"}
 
 
 class FakePool:
@@ -419,7 +422,7 @@ def test_run_counties_runs_the_big_ones_alone_then_the_rest_and_logs_each(tmp_pa
 
 def test_run_counties_skips_done_counties_and_opens_no_pool_for_an_empty_batch(tmp_path,
                                                                                monkeypatch, pool):
-    ci.log_run(tmp_path, {"fips": "12001", "status": "ok", "recipe": "v4"})
+    ci.log_run(tmp_path, {"fips": "12001", "status": "ok", "recipe": "v4", "obata": None})
     ci.county_dir(tmp_path, "12001").mkdir(parents=True)
     (ci.county_dir(tmp_path, "12001") / "summary.json").write_text("{}")
     monkeypatch.setattr(ci, "run_county", lambda fips, *a, **k: {
@@ -499,7 +502,8 @@ def cli(tmp_path, monkeypatch):
     """``main`` with the stages replaced by recorders, the region's inputs present."""
     region = Region(tmp_path / "region")
     region.dir.mkdir()
-    for p in (region.scored, region.model, region.ownership, region.hansen, tmp_path / "obata.tif"):
+    for p in (region.scored, region.model, region.ownership, region.hansen, region.obata,
+              tmp_path / "obata.tif"):
         p.write_text("x")
     calls = []
 

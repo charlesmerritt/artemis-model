@@ -23,6 +23,7 @@ import math
 import multiprocessing as mp
 import random
 import time
+import weakref
 from array import array
 from enum import Enum
 from collections.abc import Collection
@@ -800,14 +801,29 @@ def greedy_seed(land: Landscape, stands: pd.DataFrame, caps: dict) -> list[int]:
 # name only is correct while exactly one `stands` frame exists per process, and silently
 # wrong the moment a second one appears — a caller (a test, say) would get the first
 # frame's values back for the second frame's stand ids.
-_LOOKUPS: dict[tuple[int, str], dict] = {}
+#
+# `id` is unique only among live objects: once a frame is collected CPython may give its
+# address to the next one, and an entry left by the dead frame would answer for it (a
+# partitioned schedule read unit 1's stands for unit 2's). So each entry holds a weak
+# reference to its frame, is trusted only while that resolves to the frame asked about, and
+# is dropped when the frame is collected. Weak, because a strong one would keep every
+# `stands` table a long run ever saw alive.
+_LOOKUPS: dict[tuple[int, str], tuple[weakref.ref, dict]] = {}
 
 
 def _attr_lookup(stands: pd.DataFrame, col: str) -> dict:
     key = (id(stands), col)
-    if key not in _LOOKUPS:
-        _LOOKUPS[key] = dict(zip(stands["unit_id"], stands[col]))
-    return _LOOKUPS[key]
+    cached = _LOOKUPS.get(key)
+    if cached is not None and cached[0]() is stands:
+        return cached[1]
+
+    def forget(ref: weakref.ref) -> None:
+        if _LOOKUPS.get(key, (None,))[0] is ref:
+            del _LOOKUPS[key]
+
+    mapping = dict(zip(stands["unit_id"], stands[col]))
+    _LOOKUPS[key] = (weakref.ref(stands, forget), mapping)
+    return mapping
 
 
 def stands_county(stands, sid):

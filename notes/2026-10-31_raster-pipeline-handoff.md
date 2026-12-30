@@ -54,8 +54,9 @@ TreeMap holes before and after. Code that does not serve that single pipeline is
    l3_76 is fit on the thinnest supply (2,284 clearcut px). Look at 76a (Everglades) and 75b
    adds before trusting v5 there. (The check was a one-off script, not committed.)
 2. **Statewide Obata** as in session 1's design: WRS-2 path/rows over FL, geepipe on
-   `perseus-gee`, `lastDist` on the TreeMap lattice, mosaic (latest year wins) as the region's
-   `obata.tif`; `--obata-tif` could then default to it.
+   `perseus-gee`, `lastDist` on the TreeMap lattice, mosaicked as the region's `obata.tif`.
+   Superseded 2026-12-07 (user): the mosaic takes each pixel from its nearest-centre scene, not
+   the latest year, and v5 reads it (`region_inputs obata`, `ObataCoverage`).
 3. `county_improvement --state FL --recipe v4 v5 --out-root runs/fl`: v4 resumes, v5 runs,
    compare writes both. Run 2026-11-02 on the p17/r39 Obata scene: with v4's gate, v5 added
    954,151 ac, 168,091 of it developed/urban tree, shrub and herb classes (88% in patches
