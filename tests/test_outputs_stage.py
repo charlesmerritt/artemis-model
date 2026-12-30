@@ -457,6 +457,18 @@ def test_units_without_a_plan_are_listed_in_the_qa_report(run_dir):
     assert unplanned["owner_class"].tolist() == ["masked"]
 
 
+def test_the_maps_leave_out_the_counties_planned_but_not_asked_for(run_dir):
+    layer = _units_layer()
+    other = layer["unit_id"] == "12003-5"                  # the unplanned unit, now next door
+    layer = layer.assign(county_fips=other.map({True: "12023", False: "12003"}))
+    layer.to_file(run_dir / os_.UNITS_GPKG, layer=os_.UNITS_LAYER, driver="GPKG", mode="w")
+    (run_dir / "leto.json").write_text(json.dumps({"report_counties": ["12003"]}))
+
+    planned, unplanned = os_.planned_units(run_dir, os_.read_plan(run_dir)["unit_id"])
+
+    assert len(planned) == len(UNITS) and unplanned.empty
+
+
 def test_owner_targets_read_a_single_landscape_deviation_file(tmp_path):
     pd.DataFrame({"dimension": ["county", "owner_group"], "key": ["Baker", "Private"],
                   "cycle": [1, 1], "target_cuft": [5.0, 7.0]}).to_csv(
@@ -472,6 +484,21 @@ def test_owner_targets_read_the_state_rows_of_a_merged_deviation_file(tmp_path):
         tmp_path / run.DEVIATION, index=False)
     out = os_.owner_targets(tmp_path)
     assert out.to_dict("records") == [{"owner_group": "Private", "cycle": 1, "target_cuft": 7.0}]
+
+
+def test_owner_targets_of_a_sub_state_run_are_its_survey_units(tmp_path):
+    pd.DataFrame({"level": ["county", "survey_unit_owner_group", "survey_unit_owner_group"],
+                  "owner_group": [None, "Private", "Private"], "survey_unit": [None, "1", "2"],
+                  "cycle": [1, 1, 1], "target_cuft": [5.0, 3.0, 4.0]}).to_csv(
+        tmp_path / run.DEVIATION, index=False)
+    out = os_.owner_targets(tmp_path)
+    assert out.to_dict("records") == [{"owner_group": "Private", "cycle": 1, "target_cuft": 7.0}]
+
+
+def test_part_of_a_survey_unit_has_no_owner_targets(tmp_path):
+    pd.DataFrame({"level": ["county"], "owner_group": [None], "cycle": [1],
+                  "target_cuft": [5.0]}).to_csv(tmp_path / run.DEVIATION, index=False)
+    assert os_.owner_targets(tmp_path).empty
 
 
 # ── the canonical figures ──────────────────────────────────────────────────────────────

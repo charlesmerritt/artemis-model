@@ -100,9 +100,10 @@ def _schedule(inputs: FigureInputs) -> list[dict]:
         raise MissingFigureInput(f"figure H needs the schedule's {outputs_stage.DEVIATION} "
                                  f"in {inputs.run_dir}")
     cols = [c for c in inputs.plan.columns if c.startswith(CYCLE_COLUMN)]
-    return _rows("schedule", {
-        "horizon_harvest_mcuft": inputs.plan[cols].to_numpy().sum() / CUFT_PER_MCUFT,
-        "horizon_target_mcuft": targets["target_cuft"].sum() / CUFT_PER_MCUFT}, RUN)
+    measures = {"horizon_harvest_mcuft": inputs.plan[cols].to_numpy().sum() / CUFT_PER_MCUFT}
+    if len(targets):                   # part of a survey unit has no owner-group target
+        measures["horizon_target_mcuft"] = targets["target_cuft"].sum() / CUFT_PER_MCUFT
+    return _rows("schedule", measures, RUN)
 
 
 def funnel(inputs: FigureInputs) -> pd.DataFrame:

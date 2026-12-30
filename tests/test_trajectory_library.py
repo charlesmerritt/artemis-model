@@ -141,7 +141,8 @@ def test_a_failed_fvs_run_is_recorded_and_writes_no_trajectory(tmp_path):
     data_db.write_bytes(b"")
     paths = tl.RunPaths(work=tmp_path / "work", data_db=data_db, fvs_bin=fake)
 
-    tl.run_fvs({"h1": "keyfile text"}, {"h1": "1"}, paths, workers=1)
+    with pytest.raises(tl.FvsCannotRun, match="FVS stop code 2"):
+        tl.run_fvs({"h1": "keyfile text"}, {"h1": "1"}, paths, workers=1)
 
     failures = pd.read_csv(paths.failures)
     assert failures.to_dict("records") == [{"run_hash": "h1", "error": "FVS stop code 2"}]
@@ -218,6 +219,76 @@ con.commit()
     data_db = tmp_path / "FVS_Data.db"
     data_db.write_bytes(b"")
     return tl.RunPaths(work=tmp_path / "work", data_db=data_db, fvs_bin=fake), calls
+
+
+def _fail_on(paths, text):
+    """Make the stand-in FVSsn stop with code 2 on any keyfile that contains ``text``."""
+    script = paths.fvs_bin.read_text()
+    paths.fvs_bin.write_text(script.replace(
+        "import sqlite3\n", f"import sqlite3, sys\n{text!r} in open('run.key').read() and sys.exit(2)\n", 1))
+
+
+def test_a_few_failed_runs_are_a_warning_and_the_rest_are_kept(tmp_path, caplog):
+    paths, _ = _succeeding_fvs(tmp_path)
+    _fail_on(paths, "bad")
+    keyfiles = {**{f"h{i}": "good" for i in range(9)}, "h9": "bad"}
+
+    tl.run_fvs(keyfiles, {h: "1" for h in keyfiles}, paths, workers=2)
+
+    assert pd.read_csv(paths.failures)["run_hash"].tolist() == ["h9"]
+    assert pd.read_csv(paths.cycles)["run_hash"].nunique() == 9
+    assert [r.levelname for r in caplog.records if "1 failed of 10" in r.message] == ["WARNING"]
+
+
+def test_fvs_failing_every_run_stops_after_the_trial_runs(tmp_path):
+    paths, calls = _succeeding_fvs(tmp_path)
+    paths.fvs_bin.write_text(f"#!/bin/sh\necho run >> {calls}\nexit 20\n")
+    keyfiles = {f"h{i:03d}": "keyfile" for i in range(200)}
+
+    with pytest.raises(tl.FvsCannotRun, match=f"first {tl.TRIAL_RUNS} of 200 .*stop code 20"):
+        tl.run_fvs(keyfiles, {h: "1" for h in keyfiles}, paths, workers=1)
+
+    assert len(calls.read_text().splitlines()) < 50     # the rest were never started
+    assert len(pd.read_csv(paths.failures)) == tl.TRIAL_RUNS
+
+
+def test_a_finished_library_retrying_only_its_known_failures_still_succeeds(tmp_path):
+    paths, _ = _succeeding_fvs(tmp_path)
+    _fail_on(paths, "bad")
+    keyfiles = {**{f"h{i}": "good" for i in range(3)}, **{f"x{i}": "bad" for i in range(4)}}
+    plt_of = {h: "1" for h in keyfiles}
+    tl.run_fvs(keyfiles, plt_of, paths, workers=1)
+    before = paths.cycles.read_bytes()
+
+    tl.run_fvs(keyfiles, plt_of, paths, workers=1)      # Florida's 4 failures, retried
+
+    assert paths.cycles.read_bytes() == before
+
+
+def test_a_resumed_library_stops_when_fvs_no_longer_works(tmp_path):
+    paths, _ = _succeeding_fvs(tmp_path)
+    tl.run_fvs({"h0": "good"}, {"h0": "1"}, paths, workers=1)
+    paths.fvs_bin.write_text("#!/bin/sh\nexit 20\n")
+    keyfiles = {f"h{i}": "good" for i in range(4)}
+
+    with pytest.raises(tl.FvsCannotRun):
+        tl.run_fvs(keyfiles, {h: "1" for h in keyfiles}, paths, workers=1)
+
+    assert set(pd.read_csv(paths.cycles)["run_hash"]) == {"h0"}
+
+
+@pytest.mark.parametrize("executable", [None, False])
+def test_a_missing_or_unrunnable_fvs_program_stops_before_any_work(tmp_path, executable):
+    paths, _ = _succeeding_fvs(tmp_path)
+    if executable is None:
+        paths.fvs_bin.unlink()
+    else:
+        paths.fvs_bin.chmod(0o644)
+
+    with pytest.raises(tl.FvsCannotRun, match="FVSSN_BIN"):
+        tl.run_fvs({"h1": "keyfile"}, {"h1": "1"}, paths, workers=1)
+
+    assert not paths.keyfiles.exists()
 
 
 def test_runs_finished_before_a_crash_are_kept_and_not_rerun(tmp_path, monkeypatch):

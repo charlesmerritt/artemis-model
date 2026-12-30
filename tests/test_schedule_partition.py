@@ -1,4 +1,4 @@
-"""`schedule --partition survey_unit` and `schedule-merge` (Amendment A), on a two-unit toy."""
+"""`schedule` by survey unit and its merge (Amendment A, ADR 0010), on a two-unit toy."""
 
 import json
 
@@ -6,7 +6,9 @@ import pandas as pd
 import pytest
 
 from pipeline import run
+from pipeline import run_area
 from pipeline import schedule_partition as sp
+from pipeline.s3_management import annealer
 from pipeline.s3_management import tpo_nrum as tn
 
 CUT = "pine_plantation_short_rotation"
@@ -18,7 +20,23 @@ STANDS = [("12003-1", "11", "Baker", "12003", "corporate", 4, "managed"),
           ("12005-2", "14", "Bay", "12005", "federal", 6, "managed")]
 
 
+@pytest.fixture(autouse=True)
+def _fresh_stand_lookups():
+    """The annealer's cache outlives a test's frames, and a new frame can reuse an old one's id (#126)."""
+    annealer._LOOKUPS.clear()
+
+
+BUILT = ("12003", "12023", "12005", "12007")       # leto built 12007 too: it has no stands
+
+
+def _record(d, counties=BUILT, report=None):
+    (d / "leto.json").write_text(json.dumps({
+        **({} if report is None else {"report_counties": report}),
+        "counties": {f: {"status": "done"} for f in counties}}))
+
+
 def _run_dir(d, cut_cycle=None):
+    _record(d)
     s = pd.DataFrame(STANDS, columns=["unit_id", "PLT_CN", "county", "county_fips",
                                       "owner_class", "OWN_CODE", "unit_class"])
     s = s.assign(FORTYPCD=161, forest_branch="pine", stand_age=30, acres=1.0)
@@ -42,21 +60,22 @@ def _run_dir(d, cut_cycle=None):
                                                                index=False)
 
 
-def _targets(d, period="2013_2024"):
+def _targets(d):
+    """The toy state's target table, the same volumes in both periods."""
     production = pd.DataFrame(
         [(2013, 3, 4, 1, 1, 0.01), (2013, 23, 4, 1, 1, 0.01), (2013, 5, 4, 1, 1, 0.01),
          (2013, 5, 2, 1, 1, 0.01)],
         columns=["YEAR", "COUNTYCD", "OWNCD", "REMCLASSCD", "SOURCECD", "MCFVOL"]
     ).assign(STATECD=12)
     units = {"12003": "1", "12023": "1", "12005": "2", "12007": "2"}
-    t = tn.target_table(production, units, tn.Period(period), tn.SourceSet.ALL_SOURCES, [2013])
+    t = tn.target_table(production, units, tn.Period.Y2013_2024, tn.SourceSet.ALL_SOURCES, [2013])
     path = d / "targets.csv"
-    t.to_csv(path, index=False)
+    pd.concat([t, t.assign(period="2022")]).to_csv(path, index=False)
     return path
 
 
 def _schedule(d, targets, *extra):
-    run.main(["schedule", str(d), "--partition", "survey_unit", "--targets", str(targets),
+    run.main(["schedule", str(d), "--targets", str(targets), "--target-period", "2013_2024",
               "--restarts", "2", "--workers", "1", "--cost-form", "chi_squared", *extra])
 
 
@@ -70,7 +89,6 @@ def test_each_unit_writes_its_own_plan_and_the_merge_writes_the_state(tmp_path):
     _run_dir(tmp_path)
     targets = _targets(tmp_path)
     _schedule(tmp_path, targets)
-    run.main(["schedule-merge", str(tmp_path), "--targets", str(targets)])
 
     for u in ("1", "2"):
         assert (tmp_path / "schedule" / u / "plan.csv.gz").exists()
@@ -92,6 +110,115 @@ def test_each_unit_writes_its_own_plan_and_the_merge_writes_the_state(tmp_path):
     summary = json.loads((tmp_path / "summary.json").read_text())
     assert summary["units_missing"] == [] and summary["stands"] == len(STANDS)
     assert summary["per_unit"]["1"]["peak_pss_bytes"] >= 0
+
+
+# ── the area: whole units run, the counties asked for are reported (ADR 0010) ──────────
+
+
+def _committed(monkeypatch, d, table):
+    """``table`` as config/'s one committed target table."""
+    config = d / "config"
+    config.mkdir()
+    pd.read_csv(table, dtype=str).to_csv(config / "tpo_targets_fl.csv", index=False)
+    monkeypatch.setattr(run_area, "CONFIG", config)
+    return config / "tpo_targets_fl.csv"
+
+
+def _summary(d):
+    return json.loads((d / "summary.json").read_text())
+
+
+def test_schedule_finds_its_counties_targets_and_defaults_to_2022(tmp_path, monkeypatch):
+    _run_dir(tmp_path)
+    committed = _committed(monkeypatch, tmp_path, _targets(tmp_path))
+
+    run.main(["schedule", str(tmp_path), "--restarts", "1", "--workers", "1"])
+
+    assert _summary(tmp_path)["target_period"] == "2022"
+    assert _summary(tmp_path)["per_unit"]["1"]["targets"] == str(committed)
+    assert (tmp_path / "plan.csv.gz").exists()
+
+
+def test_a_state_without_a_target_table_names_the_tool_that_builds_one(tmp_path, monkeypatch):
+    _run_dir(tmp_path)
+    _committed(monkeypatch, tmp_path, _targets(tmp_path))
+    stands = pd.read_csv(tmp_path / run.STANDS, dtype=run.ID_DTYPES)
+    stands.assign(county_fips="13007").to_csv(tmp_path / run.STANDS, index=False)
+    _record(tmp_path, ["13007"])
+
+    with pytest.raises(SystemExit, match="(?s)no TPO target table for state 13.*tpo_nrum --state 13"):
+        run.main(["schedule", str(tmp_path)])
+
+
+def test_part_of_a_unit_is_refused_and_the_message_names_what_is_missing(tmp_path):
+    _run_dir(tmp_path)
+    _record(tmp_path, ["12003", "12023", "12005"])           # 12007 was never built
+
+    with pytest.raises(SystemExit) as stop:
+        _schedule(tmp_path, _targets(tmp_path))
+
+    message = str(stop.value)
+    assert "holds 1 of survey unit 2's 2 counties" in message and "missing: 12007" in message
+    assert not (tmp_path / "schedule").exists()
+
+
+def test_only_the_counties_asked_for_are_reported_and_the_whole_unit_is_kept(tmp_path):
+    whole, part = tmp_path / "whole", tmp_path / "part"
+    for d in (whole, part):
+        d.mkdir()
+        _run_dir(d)
+    _record(part, report=["12023"])
+    _schedule(whole, _targets(whole))
+    _schedule(part, _targets(part))
+
+    # The unit's plan does not depend on what is reported from it...
+    for u in ("1", "2"):
+        assert ((part / "schedule" / u / "plan.csv.gz").read_bytes()
+                == (whole / "schedule" / u / "plan.csv.gz").read_bytes())
+    # ...and the run's plan is that plan's rows for the county asked for.
+    ids = {"stand_id": str, "PLT_CN": str, "county_fips": str}
+    full, cut = (pd.read_csv(d / "plan.csv.gz", dtype=ids) for d in (whole, part))
+    pd.testing.assert_frame_equal(
+        cut, full[full["county_fips"] == "12023"].reset_index(drop=True))
+    dev = pd.read_csv(part / "deviation_by_cycle.csv", dtype={"county_fips": str})
+    assert set(dev["level"]) == {"county"} and set(dev["county_fips"]) == {"12023"}
+    assert not (part / sp.RECONCILIATION).exists()
+    summary = _summary(part)
+    assert summary["counties_reported"] == ["12023"] and summary["counties_run"] == 3
+    assert summary["stands"] == 2
+
+
+def test_one_whole_unit_of_a_state_is_scored_without_state_totals(tmp_path):
+    _run_dir(tmp_path)
+    stands = pd.read_csv(tmp_path / run.STANDS, dtype=run.ID_DTYPES)
+    stands[stands["county_fips"] != "12005"].to_csv(tmp_path / run.STANDS, index=False)
+    _record(tmp_path, ["12003", "12023"], report=["12003", "12023"])
+
+    _schedule(tmp_path, _targets(tmp_path))
+
+    dev = pd.read_csv(tmp_path / "deviation_by_cycle.csv")
+    assert set(dev["level"]) == {"county", "survey_unit_owner_group"}
+    assert _summary(tmp_path)["units_missing"] == []
+
+
+def test_units_scheduled_for_different_periods_do_not_merge(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    for unit, period in (("1", "2022"), ("2", "2013_2024")):
+        run.main(["schedule", str(tmp_path), "--targets", str(targets), "--unit", unit,
+                  "--target-period", period, "--restarts", "1", "--workers", "1"])
+
+    with pytest.raises(SystemExit, match="different target_period"):
+        run.main(["schedule-merge", str(tmp_path)])
+
+
+def test_merging_with_nothing_scheduled_says_so(tmp_path):
+    _run_dir(tmp_path)
+    with pytest.raises(SystemExit, match="no survey unit is scheduled"):
+        run.main(["schedule-merge", str(tmp_path)])
+
+
+# ── resume and refusals ───────────────────────────────────────────────────────────────
 
 
 def test_rerunning_one_unit_alone_reproduces_its_plan_exactly(tmp_path):

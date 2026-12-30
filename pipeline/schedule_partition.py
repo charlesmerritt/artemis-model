@@ -5,16 +5,25 @@ Each survey unit is annealed on its own against its county totals and its own ow
 totals. Every objective term lies inside one unit, so the unit optima add up to the state
 optimum, and a unit never reads another unit's state.
 
-    uv run python -m pipeline.run schedule <run_dir> --partition survey_unit \\
-        --targets config/tpo_targets_fl.csv [--unit 1 2] [--restarts R] [--workers N]
-    uv run python -m pipeline.run schedule-merge <run_dir> --targets config/tpo_targets_fl.csv
+    uv run python -m pipeline.run schedule <run_dir> [--target-period P] [--targets <csv>]
+        [--unit 1 2] [--restarts R] [--workers N]
+    uv run python -m pipeline.run schedule-merge <run_dir> [--targets <csv>]
+
+The targets are the run's own counties' (`pipeline.run_area`): the committed table for their
+state unless ``--targets`` names another. A run holding part of a survey unit is refused.
 
 A unit writes ``<run_dir>/schedule/<unitcd>/``: ``plan.csv.gz``, ``deviation_by_cycle.csv``,
 ``attainable_envelope.csv``, ``seeds.csv`` and ``summary.json``. It is skipped when its
 summary records the same config and inputs hashes (resume). Its seeds derive from the base
 seed and the unit, so rerunning one unit alone reproduces it and leaves the others alone.
-``schedule-merge`` writes the state plan, deviations at three levels, the target/plan
-reconciliation and the cells no plan can reach.
+The merge, which ``schedule`` runs itself unless ``--unit`` is given, writes the run's plan,
+deviations, target/plan reconciliation and the cells no plan can reach.
+
+**What is reported.** When ``leto`` was asked for only part of a unit, everything the merge
+writes covers just the counties asked for: the plan, and deviations and unreachable cells per
+county. Owner-group targets exist only for the whole unit, so that fit stays in
+``schedule/<unitcd>/``, with the whole unit's plan. State rows and the reconciliation are
+written only for a run that holds the whole state.
 """
 
 from __future__ import annotations
@@ -31,6 +40,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from pipeline import run_area
 from pipeline.s3_management import annealer
 from pipeline.s3_management import federal_split as fs
 from pipeline.s3_management import tpo_nrum as tn
@@ -46,8 +56,8 @@ LIBRARY_COLUMNS = ["unit_id", "PLT_CN", "prescription", "run_hash"]
 
 
 class Partition(Enum):
-    NONE = "none"                  # one landscape: today's FL5 schedule
     SURVEY_UNIT = "survey_unit"    # one landscape per FIA survey unit (Amendment A)
+    NONE = "none"                  # the five-county pilot's one landscape, as published
 
 
 def unit_seed(base_seed: int, state_fips: str, unitcd: str) -> int:
@@ -144,7 +154,8 @@ while Path(f"/proc/{root}").exists() and not out.with_suffix(".stop").exists():
 
 
 def schedule_unit(run_dir: Path, unitcd: str, stands: pd.DataFrame, targets: pd.DataFrame,
-                  cfg: dict, restarts: int, workers: int, inputs_hash: str) -> dict:
+                  cfg: dict, restarts: int, workers: int, inputs_hash: str,
+                  targets_path: Path) -> dict:
     out = run_dir / SCHEDULE_DIR / unitcd
     period = tn.Period(cfg["target_period"])
     state = str(targets["state_fips"].iloc[0])
@@ -204,6 +215,7 @@ def schedule_unit(run_dir: Path, unitcd: str, stands: pd.DataFrame, targets: pd.
         "objective_greedy": greedy_objective, "evenflow_cost": evenflow,
         "build_seconds": build_seconds, "search_seconds": search_seconds,
         "wall_seconds": time.perf_counter() - t0, "peak_pss_bytes": pss.peak,
+        "targets": str(targets_path.resolve()),
         "config_hash": config_hash, "inputs_hash": inputs_hash,
     }
     done.write_text(json.dumps(summary, indent=2))
@@ -213,40 +225,90 @@ def schedule_unit(run_dir: Path, unitcd: str, stands: pd.DataFrame, targets: pd.
     return summary
 
 
-def schedule_survey_units(run_dir: Path, targets_path: Path, cfg: dict, restarts: int,
+def schedule_survey_units(run_dir: Path, targets_path: Path | None, cfg: dict, restarts: int,
                           workers: int, units: list[str] | None) -> list[dict]:
+    """Schedule the run's survey units (or ``units``) against its own counties' targets.
+
+    ``targets_path`` replaces the committed table. With no ``units`` the plans are merged too.
+    """
     from pipeline.run import read_stands
 
+    stands = read_stands(run_dir)
+    held = run_area.run_counties(run_dir, stands)
+    targets_path = targets_path or run_area.target_table(held)
     targets = tn.load_targets(targets_path)
-    stands = with_owner_groups(read_stands(run_dir), run_dir)
     stands["survey_unit"] = assign_units(stands, targets)
+    chosen = units or sorted(stands["survey_unit"].unique())
+    run_area.check_whole_units(run_dir, held, run_area.survey_units(targets), chosen)
+    log.info("schedule: survey unit %s against %s, %s", ", ".join(chosen), targets_path,
+             cfg["target_period"])
+    stands = with_owner_groups(stands, run_dir)
     inputs_hash = hashlib.sha256("|".join(
         [file_hash(run_dir / n) for n in ("stands.csv", "library.csv", "fvs_cycles.csv.gz")]
         + [hashlib.sha256(targets_path.read_bytes()).hexdigest(),
            file_hash(run_dir / fs.OVERRIDES) if (run_dir / fs.OVERRIDES).exists() else ""]
     ).encode()).hexdigest()[:16]
-    chosen = units or sorted(stands["survey_unit"].unique())
-    return [schedule_unit(run_dir, u, stands, targets, cfg, restarts, workers, inputs_hash)
-            for u in chosen]
+    done = [schedule_unit(run_dir, u, stands, targets, cfg, restarts, workers, inputs_hash,
+                          Path(targets_path)) for u in chosen]
+    if units is None:
+        merge(run_dir, targets_path)
+    return done
 
 
 # --------------------------------------------------------------------------------------
 # Merge
 # --------------------------------------------------------------------------------------
 
-def merge(run_dir: Path, targets_path: Path, period: tn.Period) -> dict:
-    targets = tn.load_targets(targets_path)
-    t = targets[targets["period"] == period.value]
-    unit_dirs = sorted(d for d in (run_dir / SCHEDULE_DIR).iterdir() if d.is_dir())
-    units_expected = sorted(set(t.loc[t["level"] == tn.Level.COUNTY.value, "unitcd"]))
+def _one(summaries: dict[str, dict], key: str) -> str | None:
+    """The value every scheduled unit recorded under ``key``; mixed units do not merge."""
+    values = {u: s.get(key) for u, s in summaries.items()}
+    if len(set(values.values())) > 1:
+        raise run_area.AreaError(f"the survey units were scheduled with different {key}: {values}\n"
+                                 "  rerun schedule without --unit")
+    return next(iter(values.values()))
+
+
+def merge(run_dir: Path, targets_path: Path | None = None) -> dict:
+    """The run's plan and reports from its units' plans, for the counties asked for.
+
+    The period, and the table unless ``targets_path`` is given, are those the units recorded.
+    """
+    from pipeline.run import read_stands
+
+    folder = run_dir / SCHEDULE_DIR
+    unit_dirs = sorted(d for d in folder.iterdir() if d.is_dir()) if folder.exists() else []
     summaries = {d.name: json.loads((d / "summary.json").read_text()) for d in unit_dirs
                  if (d / "summary.json").exists()}
+    if not summaries:
+        raise run_area.AreaError(f"no survey unit is scheduled in {run_dir}: run schedule first")
+    period = tn.Period(_one(summaries, "target_period"))
+    held = run_area.run_counties(run_dir, read_stands(run_dir))
+    if targets_path is None:
+        recorded = _one(summaries, "targets")
+        targets_path = Path(recorded) if recorded else run_area.target_table(held)
+    targets = tn.load_targets(targets_path)
+    t = targets[targets["period"] == period.value]
+    unit_of = run_area.survey_units(t)
+    units_expected = sorted({unit_of[f] for f in held if f in unit_of} | set(summaries))
+    whole_state = set(units_expected) == set(unit_of.values())
+    t = t[t["unitcd"].isin(units_expected) | (t["level"] == tn.Level.STATE.value)]
     plan = pd.concat([pd.read_csv(run_dir / SCHEDULE_DIR / u / "plan.csv.gz",
                                   dtype={"stand_id": str, "PLT_CN": str, "county_fips": str,
                                          "survey_unit": str})
                       for u in sorted(summaries)], ignore_index=True)
     if not plan["stand_id"].is_unique:
         raise AssertionError("the merged plan repeats a unit_id")
+    report = run_area.reported_counties(run_dir)
+    planned = set(plan["county_fips"])
+    part = report is not None and bool(planned - report)      # only part of a unit was asked for
+    if part:
+        plan = plan[plan["county_fips"].isin(report)].reset_index(drop=True)
+        if plan.empty:
+            raise run_area.AreaError(f"county {run_area.listed(report)} has no stands to report; "
+                                     f"the whole unit's plan is in {folder}")
+        t = t[t["county_fips"].isin(report)]
+        log.info("schedule: reporting %d of the %d counties scheduled; the whole-unit plan and "
+                 "its owner-group fit are in %s", len(report), len(planned), folder)
     plan.to_csv(run_dir / "plan.csv.gz", index=False, compression=GZIP)
 
     cyc_cols = [c for c in plan.columns if c.startswith("cuft_cycle_")]
@@ -273,11 +335,12 @@ def merge(run_dir: Path, targets_path: Path, period: tn.Period) -> dict:
         ["unitcd", "owner_group"])["cuft_per_year"] * per
     unit_t.index = unit_t.index.set_names(["survey_unit", "owner_group"])
     state_t = t[t["level"] == tn.Level.STATE.value].set_index("owner_group")["cuft_per_year"] * per
-    dev = pd.concat([
-        level_rows("county", ["county_fips"], county_t),
-        level_rows("survey_unit_owner_group", ["survey_unit", "owner_group"], unit_t),
-        level_rows("state_owner_group", ["owner_group"], state_t),
-    ], ignore_index=True)
+    levels = [level_rows("county", ["county_fips"], county_t)]
+    if not part:
+        levels.append(level_rows("survey_unit_owner_group", ["survey_unit", "owner_group"], unit_t))
+    if whole_state and not part:
+        levels.append(level_rows("state_owner_group", ["owner_group"], state_t))
+    dev = pd.concat(levels, ignore_index=True)
     dev["calendar_year"] = annealer.INV_YEAR + dev["cycle"] * per
     dev["deviation_cuft"] = dev["volume_cuft"] - dev["target_cuft"]
     dev["deviation_pct"] = 100 * dev["deviation_cuft"] / dev["target_cuft"].where(
@@ -286,18 +349,23 @@ def merge(run_dir: Path, targets_path: Path, period: tn.Period) -> dict:
 
     # Reconciliation per owner group and cycle: state TPO, the sum of the unit targets (the
     # cells scored), and the plan. Target gap = data's; plan gap = the search's or library's.
-    st = dev[dev["level"] == "state_owner_group"].set_index(["owner_group", "cycle"])
-    unit_sum = unit_t.groupby(level="owner_group").sum()
-    rec = st[["calendar_year", "target_cuft", "volume_cuft"]].rename(
-        columns={"target_cuft": "state_tpo_cuft", "volume_cuft": "plan_cuft"}).reset_index()
-    rec["unit_targets_cuft"] = rec["owner_group"].map(unit_sum)
-    rec["target_gap_cuft"] = rec["state_tpo_cuft"] - rec["unit_targets_cuft"]
-    rec["plan_gap_cuft"] = rec["unit_targets_cuft"] - rec["plan_cuft"]
-    rec.to_csv(run_dir / RECONCILIATION, index=False)
+    (run_dir / RECONCILIATION).unlink(missing_ok=True)
+    if whole_state and not part:
+        st = dev[dev["level"] == "state_owner_group"].set_index(["owner_group", "cycle"])
+        unit_sum = unit_t.groupby(level="owner_group").sum()
+        rec = st[["calendar_year", "target_cuft", "volume_cuft"]].rename(
+            columns={"target_cuft": "state_tpo_cuft", "volume_cuft": "plan_cuft"}).reset_index()
+        rec["unit_targets_cuft"] = rec["owner_group"].map(unit_sum)
+        rec["target_gap_cuft"] = rec["state_tpo_cuft"] - rec["unit_targets_cuft"]
+        rec["plan_gap_cuft"] = rec["unit_targets_cuft"] - rec["plan_cuft"]
+        rec.to_csv(run_dir / RECONCILIATION, index=False)
 
     env = pd.concat([pd.read_csv(run_dir / SCHEDULE_DIR / u / ENVELOPE, dtype={"key": str})
                      for u in sorted(summaries)], ignore_index=True)
     unreachable = env[~env["target_within_envelope"].astype(bool)]
+    if part:
+        unreachable = unreachable[(unreachable["dimension"] == "county")
+                                  & unreachable["key"].isin(report)]
     unreachable.to_csv(run_dir / UNREACHABLE, index=False)
 
     total_t = county_t.sum() * n
@@ -305,6 +373,7 @@ def merge(run_dir: Path, targets_path: Path, period: tn.Period) -> dict:
         "partition": Partition.SURVEY_UNIT.value, "target_period": period.value,
         "units_expected": units_expected, "units_scheduled": sorted(summaries),
         "units_missing": sorted(set(units_expected) - set(summaries)),
+        "counties_run": len(planned), "counties_reported": sorted(planned & report if part else planned),
         "stands": int(len(plan)), "acres": float(plan["acres"].sum()),
         "harvest_cuft_50yr": float(plan[cyc_cols].sum().sum()),
         "target_cuft_50yr": float(total_t),

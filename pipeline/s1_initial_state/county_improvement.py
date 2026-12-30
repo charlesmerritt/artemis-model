@@ -1379,7 +1379,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="the add-back decision: rule, EVT gate, window and minimum patch "
                              f"area; one or more of {', '.join(Recipe)} (default: v4)")
     where = parser.add_mutually_exclusive_group()
-    where.add_argument("--counties", nargs="+", help="county FIPS codes (default: the FL5 pilot)")
+    where.add_argument("--counties", nargs="+", help="county FIPS codes")
     where.add_argument("--state", help="every county of a state, by postal code or FIPS (FL, 12)")
     parser.add_argument("--region-dir", type=Path, required=True,
                         help="the state's prepared inputs (region_inputs writes them)")
@@ -1404,6 +1404,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    if not (args.state or args.counties):
+        raise SystemExit("name the area to repair: --counties FIPS [FIPS ...] or --state FL "
+                         "(there is no default area)")
     shared = Inputs.at(args.data_root)
     inputs = Inputs.for_region(args.region_dir, obata=args.obata_tif, hansen=args.hansen_tif,
                                **{name: getattr(shared, name) for name in SHARED_SOURCES})
@@ -1413,7 +1416,7 @@ def main() -> None:
     for flag in ignored_flags(args.recipes, inputs):
         print(f"ignored: {flag}", file=sys.stderr)
     fips = state_counties(inputs.counties, args.state) if args.state else (
-        args.counties or list(AOI_COUNTIES))
+        args.counties)
     name = args.stitch_name or stitch_name(args.state, fips)
     for recipe in args.recipes:
         root = recipe_root(args.out_root, recipe)
