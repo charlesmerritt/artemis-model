@@ -59,7 +59,11 @@ TreeMap holes before and after. Code that does not serve that single pipeline is
 3. `county_improvement --state FL --recipe v4 v5 --out-root runs/fl`: v4 resumes, v5 runs,
    compare writes both. Run 2026-11-02 on the p17/r39 Obata scene: with v4's gate, v5 added
    954,151 ac, 168,091 of it developed/urban tree, shrub and herb classes (88% in patches
-   under 5 ac), so v5 now gates EVT_PHYS Developed and `runs/fl/v5` was rerun with it. Then rerun `experiments/2026-10-19_fl-statewide-leto` on the output.
+   under 5 ac), so v5 now gates EVT_PHYS Developed and `runs/fl/v5` was rerun with it. Then
+   run LETO on the output. (Done since for v4: `pipeline/leto_stage.py` wrote
+   `runs/fl_v4_statewide_leto`. The per-county experiment named here before,
+   `experiments/2026-10-19_fl-statewide-leto`, was never merged; its code is in tag
+   `archive/per-87-wip`.)
 
 ## Stale code: not yet part of one pipeline
 

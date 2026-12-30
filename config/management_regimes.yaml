@@ -213,7 +213,7 @@ prescriptions:
     rationale: >
       Added 2026-10-08 so that every owner class and every forest type has both a short
       and a long rotation ending in a clearcut
-      (experiments/2026-10-08_permissive-menus). 30 years is a short hardwood/mixed
+      (experiments/2026-10-08_permissive-menus, tag archive/fl5-leto-stands). 30 years is a short hardwood/mixed
       pulpwood rotation; regeneration follows the stand's own composition (Diaz et al.).
 
   family_light_thin:
@@ -317,7 +317,7 @@ prescriptions:
 #              forest-type filter still applies, so hardwood/other stands are never offered a
 #              planted-pine rotation. Why: the narrower 2-3 option libraries left every plan
 #              ~30% under TPO removals (weekly-artifact/2026-09-28); the comparison of library
-#              variants is experiments/2026-10-08_permissive-menus. Individual rationales below
+#              variants is experiments/2026-10-08_permissive-menus (tag archive/fl5-leto-stands). Individual rationales below
 #              describe the defaults.
 
 no_management_universally_eligible: true

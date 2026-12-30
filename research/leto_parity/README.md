@@ -59,7 +59,7 @@ It needs `ME_5_Co_Dissolve`, the ME/MA/NH/NY FIA TREE and COND CSVs, and NHDPlus
 - **#6–7:** `pipeline/leto_riparian.py` does the vector split with geodesic acres, under the Florida first-pass flowline, waterbody and area rules.
 - **#8–9:** `pipeline/leto_donors.py` provides parent-segment weights and keeps the largest donor. Both production filters (`leto_initial_state`, `build_fvs_inputs`) now use it.
 
-`experiments/2026-10-05_fl5-harvest-deck` runs this path end to end on FL5:
+`experiments/2026-10-05_fl5-harvest-deck` (tag `archive/fl5-leto-stands`) runs this path end to end on FL5:
 
 - 69,398 parent stands, 106,935 management units, 25,440 riparian units (36.1k ac).
 - Acreage conserved to 0.1 ac.
@@ -108,7 +108,7 @@ It needs `ME_5_Co_Dissolve`, the ME/MA/NH/NY FIA TREE and COND CSVs, and NHDPlus
    - Grouped databases by DB_GROUP: the owner type, or "Riparian".
    - FVS variant SN; FL state code 12.
 5. **Production adapter.** Point `segmentation/cellular_automata.py` and `s4_fvs/build_fvs_inputs.py` at `leto_attributes`, `leto_riparian`, `leto_donors` and the new Stage 4–5 code. Retire `FVS_TREEINIT_PLOT` and the subplot design. Update or replace the tests that pin the old behaviour, e.g. `test_missing_stand_age_falls_back_to_the_aoi_median`.
-6. **Re-run FL5** (`experiments/2026-10-05_fl5-harvest-deck/01–03`) and refresh slide 2 of https://claude.ai/artifact/5L9JQs5wvjHkQ5H7GVr2kf.
+6. **Re-run FL5** (`experiments/2026-10-05_fl5-harvest-deck/01–03`, tag `archive/fl5-leto-stands`) and refresh slide 2 of https://claude.ai/artifact/5L9JQs5wvjHkQ5H7GVr2kf.
 
 **Inputs:**
 
