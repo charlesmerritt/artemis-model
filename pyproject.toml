@@ -65,6 +65,7 @@ also_copy = [
     "config", "scripts", "tests", "notes",
     # Tests load dated drivers, archived evidence, and documentation by repository-relative path.
     "weekly-artifact", "research", "notebooks", "docs/research", "docs/superpowers/specs",
+    ".githooks", ".claude/hooks",   # tests/test_git_hooks.py runs these
 ]
 pytest_add_cli_args_test_selection = ["tests", "pipeline"]
 mutate_only_covered_lines = true

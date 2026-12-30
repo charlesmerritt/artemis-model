@@ -16,11 +16,47 @@ set -euo pipefail
 # it is caught here.
 #
 # Set ARTEMIS_SKIP_LOCK_CHECK=1 to bypass (e.g. pushing a deliberate WIP).
-
-[ "${ARTEMIS_SKIP_LOCK_CHECK:-0}" = "1" ] && exit 0
+#
+# Then run the test suite, which pre-commit leaves out to keep commits fast. The suite
+# reads the working tree, so it only runs when that is the commit being pushed: a push
+# from a tree with uncommitted changes to tracked files is refused, and a push that holds
+# only other branches is let through unchecked, saying so. A push that only deletes
+# branches checks nothing. (Untracked files are not looked at: a new module left out of
+# the commit still passes here and fails in CI.)
+# Set ARTEMIS_SKIP_TESTS=1 to bypass when the suite just passed.
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
+
+# Git writes one line per pushed ref on stdin: <local ref> <local sha> <remote ref> <remote sha>.
+# A deleted branch's local sha is all zeros. Run by hand, in a terminal, it checks HEAD.
+head_sha="$(git rev-parse --verify --quiet HEAD || true)"   # empty on a branch with no commit yet
+pushes_commits=0
+pushes_head=0
+pushes_other=0
+if [ -t 0 ]; then
+  pushes_commits=1
+  pushes_head=1
+else
+  while read -r _local_ref local_sha _remote_ref _remote_sha; do
+    [ -n "${local_sha//0/}" ] || continue
+    pushes_commits=1
+    # A pushed tag object is not itself a commit, so compare what it points to.
+    pushed="$(git rev-parse --verify --quiet "${local_sha}^{commit}" || true)"
+    if [ -n "$pushed" ] && [ "$pushed" = "$head_sha" ]; then
+      pushes_head=1
+    else
+      pushes_other=1
+    fi
+  done
+fi
+[ "$pushes_commits" = "1" ] || exit 0
+
+# Every check below reads the checked-out commit, so none says anything about another one.
+if [ "$pushes_other" = "1" ]; then
+  printf 'pre-push: lockfile and tests not checked for a pushed commit that is not checked out\n' >&2
+fi
+[ "$pushes_head" = "1" ] || exit 0
 
 fail() {
   printf 'pre-push: %s\n' "$1" >&2
@@ -29,31 +65,56 @@ fail() {
   exit 1
 }
 
-# The exact shape of the bug: a lockfile fix that exists on disk but not in any
-# commit. Checked first because it has the most specific, most actionable
-# message, and because `uv lock --check` below would report the working tree as
-# perfectly fine while the push carried something else entirely.
-if ! git diff --quiet HEAD -- uv.lock; then
-  fail "uv.lock has uncommitted changes — the committed lockfile is not what you just verified"
+check_lock() {
+  # The exact shape of the bug: a lockfile fix that exists on disk but not in any
+  # commit. Checked first because it has the most specific, most actionable
+  # message, and because `uv lock --check` below would report the working tree as
+  # perfectly fine while the push carried something else entirely.
+  if ! git diff --quiet HEAD -- uv.lock; then
+    fail "uv.lock has uncommitted changes — the committed lockfile is not what you just verified"
+  fi
+
+  command -v uv >/dev/null 2>&1 || return 0
+
+  # Catches staleness from any other cause: a hand-edited pyproject.toml, a
+  # rebase that dropped the lock update, a cherry-pick that took one and not the
+  # other. Working tree and HEAD agree by this point, so checking either is
+  # checking both.
+  #
+  # Network-dependent, and a push should not fail because someone is on a train.
+  # Distinguish "uv says the lockfile is stale" from "uv could not tell": only the
+  # first is a real answer, and only the first blocks.
+  if check_output="$(uv lock --check 2>&1)"; then
+    return 0
+  fi
+
+  if printf '%s' "$check_output" | grep -q 'needs to be updated'; then
+    fail "uv.lock is out of sync with pyproject.toml"
+  fi
+
+  printf 'pre-push: could not verify uv.lock (offline?); pushing anyway\n' >&2
+}
+
+[ "${ARTEMIS_SKIP_LOCK_CHECK:-0}" = "1" ] || check_lock
+
+[ "${ARTEMIS_SKIP_TESTS:-0}" != "1" ] || exit 0
+
+if ! git diff --quiet HEAD --; then
+  printf 'pre-push: uncommitted changes: the tests would check them, not what you are pushing\n' >&2
+  printf 'pre-push: commit or stash them, or bypass with:  ARTEMIS_SKIP_TESTS=1 git push\n' >&2
+  exit 1
 fi
 
-command -v uv >/dev/null 2>&1 || exit 0
+command -v uv >/dev/null 2>&1 || {
+  printf 'pre-push: uv not found, so the tests cannot run\n' >&2
+  printf 'pre-push: install uv, or bypass with:  ARTEMIS_SKIP_TESTS=1 git push\n' >&2
+  exit 1
+}
 
-# Catches staleness from any other cause: a hand-edited pyproject.toml, a
-# rebase that dropped the lock update, a cherry-pick that took one and not the
-# other. Working tree and HEAD agree by this point, so checking either is
-# checking both.
-#
-# Network-dependent, and a push should not fail because someone is on a train.
-# Distinguish "uv says the lockfile is stale" from "uv could not tell": only the
-# first is a real answer, and only the first blocks.
-if check_output="$(uv lock --check 2>&1)"; then
-  exit 0
-fi
-
-if printf '%s' "$check_output" | grep -q 'needs to be updated'; then
-  fail "uv.lock is out of sync with pyproject.toml"
-fi
-
-printf 'pre-push: could not verify uv.lock (offline?); pushing anyway\n' >&2
-exit 0
+# As in pre-commit (0c991bd): tests that run git in a temporary repo must not inherit
+# this hook's GIT_DIR and GIT_INDEX_FILE.
+unset $(git rev-parse --local-env-vars)
+uv run --quiet pytest -q -p no:cacheprovider </dev/null || {
+  printf 'pre-push: tests failed; bypass with:  ARTEMIS_SKIP_TESTS=1 git push\n' >&2
+  exit 1
+}
