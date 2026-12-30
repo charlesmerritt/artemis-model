@@ -47,8 +47,16 @@ _Avoid_: SMZ, buffer (both name the same thing in source data)
 A TreeMap 2022 land pixel with no plot, because LANDFIRE did not call it forest.
 _Avoid_: Gap, missing pixel
 
+**Hole method**:
+One way of proposing holes as forest: bookends (LANDFIRE 2016/2024 with the hole model),
+Obata or Hansen. Each is calibrated per region, normally a state.
+_Avoid_: Add-back method, detector
+
+**Hole model**:
+The bookends' AlphaEarth classifier, fitted per region (or per zone within it).
+
 **Add-back**:
-Holes accepted as forest by agreement among the hole methods (bookends, Obata, Hansen).
+Holes accepted as forest by agreement among the hole methods.
 _Avoid_: Recovered forest
 
 **Neighbour plot**:
@@ -144,3 +152,25 @@ every cycle over the horizon.
 
 **Trajectory library**:
 Every trajectory, precomputed, so scheduling is arithmetic rather than another FVS run.
+
+### The pipeline
+
+**Run**:
+One landscape (a set of counties) taken through every stage, kept in one folder.
+_Avoid_: Raster-repair run
+
+**Stage**:
+One step of a run that reads only what earlier stages left in the run, and the region inputs.
+LETO's stages initialise the state (repair, veg, ca, inventory); ARTEMIS's project and
+schedule it (library, schedule, outputs).
+_Avoid_: Step, phase
+
+**FVS run**:
+One execution of FVS on one keyfile. Many management units can share one FVS run.
+_Avoid_: Run (unqualified), simulation
+
+**Region inputs**:
+What every run in one region reads, built once per region (normally a state): its FIA extract,
+hydrography, calibrated hole methods, ownership, and its county repairs. They are kept in the
+region folder.
+_Avoid_: Inputs (unqualified)
