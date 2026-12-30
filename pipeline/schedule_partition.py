@@ -17,7 +17,8 @@ A unit writes ``<run_dir>/schedule/<unitcd>/``: ``plan.csv.gz``, ``deviation_by_
 summary records the same config and inputs hashes (resume). Its seeds derive from the base
 seed and the unit, so rerunning one unit alone reproduces it and leaves the others alone.
 The merge, which ``schedule`` runs itself unless ``--unit`` is given, writes the run's plan,
-deviations, target/plan reconciliation and the cells no plan can reach.
+deviations, target/plan reconciliation and the cells no plan can reach. It refuses a run with a
+unit still to schedule, or with units scheduled under different configs or inputs.
 
 **What is reported.** When ``leto`` was asked for only part of a unit, everything the merge
 writes covers just the counties asked for: the plan, and deviations and unreachable cells per
@@ -268,10 +269,33 @@ def _one(summaries: dict[str, dict], key: str) -> str | None:
     return next(iter(values.values()))
 
 
+def _check_mergeable(summaries: dict[str, dict], needed: set[str], folder: Path) -> None:
+    """Refuse units that do not make up the run: one missing, or scheduled another way."""
+    if missing := needed - set(summaries):
+        raise run_area.AreaError(
+            f"survey unit {run_area.listed(missing)} is not scheduled in {folder}: a partial plan "
+            "is not comparable with the run's targets\n  run schedule without --unit; it skips "
+            "the units already done")
+    for key, what in (("config_hash", "settings"),
+                      ("inputs_hash", "stands, library, cycles or targets")):
+        units: dict[str | None, list[str]] = {}
+        for unit, summary in sorted(summaries.items()):
+            units.setdefault(summary.get(key), []).append(unit)
+        if len(units) > 1:
+            sides = "\n".join(f"  {value}: unit {', '.join(us)}" for value, us in units.items())
+            extra = set(summaries) - needed
+            fix = (f"unit {run_area.listed(extra)} has no stands in this run: move its folder out "
+                   f"of {folder}" if extra else "rerun schedule without --unit; it redoes the "
+                   "units that differ from the settings and inputs it is given")
+            raise run_area.AreaError(f"the survey units were scheduled with different {key} "
+                                     f"({what}):\n{sides}\n  {fix}")
+
+
 def merge(run_dir: Path, targets_path: Path | None = None) -> dict:
     """The run's plan and reports from its units' plans, for the counties asked for.
 
     The period, and the table unless ``targets_path`` is given, are those the units recorded.
+    Every unit with stands must be scheduled, all under one config and one set of inputs.
     """
     from pipeline.run import read_stands
 
@@ -282,13 +306,15 @@ def merge(run_dir: Path, targets_path: Path | None = None) -> dict:
     if not summaries:
         raise run_area.AreaError(f"no survey unit is scheduled in {run_dir}: run schedule first")
     period = tn.Period(_one(summaries, "target_period"))
-    held = run_area.run_counties(run_dir, read_stands(run_dir))
+    stands = read_stands(run_dir)
+    held = run_area.run_counties(run_dir, stands)
     if targets_path is None:
         recorded = _one(summaries, "targets")
         targets_path = Path(recorded) if recorded else run_area.target_table(held)
     targets = tn.load_targets(targets_path)
     t = targets[targets["period"] == period.value]
     unit_of = run_area.survey_units(t)
+    _check_mergeable(summaries, set(assign_units(stands, t)), folder)
     units_expected = sorted({unit_of[f] for f in held if f in unit_of} | set(summaries))
     whole_state = set(units_expected) == set(unit_of.values())
     t = t[t["unitcd"].isin(units_expected) | (t["level"] == tn.Level.STATE.value)]

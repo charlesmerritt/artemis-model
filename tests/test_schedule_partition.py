@@ -212,6 +212,64 @@ def test_units_scheduled_for_different_periods_do_not_merge(tmp_path):
         run.main(["schedule-merge", str(tmp_path)])
 
 
+def test_a_merge_missing_a_survey_unit_is_refused(tmp_path):
+    _run_dir(tmp_path)
+    _schedule(tmp_path, _targets(tmp_path), "--unit", "1")
+
+    with pytest.raises(SystemExit, match=r"survey unit 2 is not scheduled"):
+        run.main(["schedule-merge", str(tmp_path)])
+    assert not (tmp_path / "plan.csv.gz").exists()
+    assert not (tmp_path / "deviation_by_cycle.csv").exists()
+
+
+def test_a_survey_unit_without_stands_is_not_missing(tmp_path):
+    _run_dir(tmp_path)
+    stands = pd.read_csv(tmp_path / run.STANDS, dtype=str)
+    stands[stands["county_fips"] != "12005"].to_csv(tmp_path / run.STANDS, index=False)
+
+    _schedule(tmp_path, _targets(tmp_path))     # unit 2 is held, but has nothing to schedule
+
+    assert _summary(tmp_path)["units_scheduled"] == ["1"]
+
+
+def test_units_scheduled_under_different_configs_do_not_merge(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    _schedule(tmp_path, targets, "--unit", "1")
+    _schedule(tmp_path, targets, "--unit", "2", "--restarts", "3")
+
+    with pytest.raises(SystemExit, match=r"(?s)different config_hash.*unit 1.*unit 2"):
+        run.main(["schedule-merge", str(tmp_path)])
+    assert not (tmp_path / "plan.csv.gz").exists()
+
+    _schedule(tmp_path, targets)                # the remedy the error names
+    assert _summary(tmp_path)["units_scheduled"] == ["1", "2"]
+
+
+def test_units_scheduled_from_different_inputs_do_not_merge(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    _schedule(tmp_path, targets, "--unit", "1")
+    library = pd.read_csv(tmp_path / run.LIBRARY, dtype=str)
+    library.assign(note="rebuilt").to_csv(tmp_path / run.LIBRARY, index=False)
+    _schedule(tmp_path, targets, "--unit", "2")
+
+    with pytest.raises(SystemExit, match=r"(?s)different inputs_hash.*unit 1.*unit 2"):
+        run.main(["schedule-merge", str(tmp_path)])
+    assert not (tmp_path / "plan.csv.gz").exists()
+
+
+def test_a_unit_left_from_an_earlier_run_is_named(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    _schedule(tmp_path, targets)
+    stands = pd.read_csv(tmp_path / run.STANDS, dtype=str)
+    stands[stands["county_fips"] != "12005"].to_csv(tmp_path / run.STANDS, index=False)
+
+    with pytest.raises(SystemExit, match="unit 2 has no stands in this run"):
+        _schedule(tmp_path, targets)
+
+
 def test_merging_with_nothing_scheduled_says_so(tmp_path):
     _run_dir(tmp_path)
     with pytest.raises(SystemExit, match="no survey unit is scheduled"):
