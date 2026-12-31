@@ -55,6 +55,11 @@ scene. Never union or take the latest year across scenes: same-path overlaps see
 yet agree on only 12-18% of flagged pixels. Warp Hansen with `region_inputs` (exact centres);
 `gdalwarp` defaults moved 2% of Maine's treecover pixels.
 
+### FVSjl and the June 2026 FVSsn merchandise volume differently
+FVSjl 0.4.1 has NVEL's December 2026 Region 8 trim (0.3 ft, was 0.5): BA matches FVSsn, `MCuFt` does
+not, by up to 1,650 cuft/ac in one cycle though 0.03% in total. Never mix engines in one comparison;
+`library.json` names a run's. See `experiments/2026-12-30_fvsjl-rebaseline/README.md`.
+
 ### Mutation runs require successful collection and a fresh cache
 After collection fails or tests change, rebuild the `mutants/` workspace before measuring.
 `scripts/quality.py mutate` can exit successfully with an undefined score after failure;

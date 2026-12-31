@@ -5,6 +5,7 @@ import json
 import pandas as pd
 import pytest
 
+from pipeline import native
 from pipeline import run
 from pipeline import run_area
 from pipeline import schedule_partition as sp
@@ -260,6 +261,19 @@ def test_units_scheduled_from_different_inputs_do_not_merge(tmp_path):
     assert not (tmp_path / "plan.csv.gz").exists()
 
 
+@pytest.mark.skipif(not native.available(), reason="no Rust kernels and no cargo")
+def test_a_unit_from_the_fast_search_does_not_merge_with_an_exact_one(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    _schedule(tmp_path, targets, "--unit", "1", "--backend", "python")
+    _schedule(tmp_path, targets, "--unit", "2", "--backend", "rust")
+    run.main(["schedule-merge", str(tmp_path)])          # the same search, so one plan
+
+    _schedule(tmp_path, targets, "--unit", "2", "--backend", "rust_fast")
+    with pytest.raises(SystemExit, match=r"(?s)different config_hash.*unit 1.*unit 2"):
+        run.main(["schedule-merge", str(tmp_path)])
+
+
 @pytest.mark.parametrize("command", [
     ["schedule-merge"],                                  # the units' hashes still agree
     ["schedule", "--target-period", "2022"],             # unit 1 moves on, unit 2 cannot
@@ -332,3 +346,24 @@ def test_a_federal_stand_without_the_split_stops_the_run(tmp_path):
     (tmp_path / "tpo_owner_groups.csv").unlink()
     with pytest.raises(ValueError, match="12005-2"):
         _schedule(tmp_path, _targets(tmp_path))
+
+
+@pytest.mark.skipif(not native.available(), reason="no Rust kernels and no cargo")
+def test_only_the_fast_backend_makes_a_finished_unit_run_again(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    summary = tmp_path / sp.SCHEDULE_DIR / "1" / "summary.json"
+
+    _schedule(tmp_path, targets, "--backend", "python")
+    plan = (tmp_path / run.PLAN).read_bytes()
+    first = summary.read_text()
+    _schedule(tmp_path, targets, "--backend", "rust")
+    assert summary.read_text() == first             # the same plan, so it was skipped
+
+    summary.unlink()
+    _schedule(tmp_path, targets, "--backend", "rust")
+    assert json.loads(summary.read_text())["backend"] == "rust"
+    assert (tmp_path / run.PLAN).read_bytes() == plan
+
+    _schedule(tmp_path, targets, "--backend", "rust_fast")
+    assert json.loads(summary.read_text())["backend"] == "rust_fast"

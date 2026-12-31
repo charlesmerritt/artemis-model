@@ -1,0 +1,15 @@
+{
+  "stands": 102109,
+  "acres": 1157292.7558459493,
+  "restarts": 11,
+  "cooling_factor": 0.98,
+  "wall_seconds": 315.9324392690032,
+  "options_per_stand": 31.357196721150927,
+  "best_seed": 48,
+  "objective_best": 0.10329465775661908,
+  "objective_greedy": 313.15579035322384,
+  "evenflow_cost": 0.09067801797130845,
+  "target_period": "2013_2024",
+  "cost_form": "relative_squared",
+  "backend": "rust"
+}

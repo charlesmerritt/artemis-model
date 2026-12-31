@@ -41,6 +41,9 @@ from enum import StrEnum
 import numpy as np
 from scipy import ndimage
 
+from pipeline import native_leto
+from pipeline.native import Backend
+
 # Management-unit classes assigned by the riparian split.
 UPLAND_MANAGEMENT_CODE = 0
 RIPARIAN_MANAGEMENT_CODE = 1
@@ -566,7 +569,7 @@ def resolve_small_stands(labels, feature_arrays, forest_type, ownership, minimum
 
 
 def segment(features_raw, forest_type, ownership, valid_mask, cell_acres, cfg=None, *,
-            similarity_raw=None, info=None, log=print):
+            similarity_raw=None, info=None, log=print, backend=Backend.PYTHON):
     """Run the full LETO CA segmentation. Returns renumbered int32 parent-stand
     labels (0 = nodata).
 
@@ -584,6 +587,7 @@ def segment(features_raw, forest_type, ownership, valid_mask, cell_acres, cfg=No
     info:           optional dict; filled with "homogeneity_scales" (the robust
                     scale per feature) and "deleted_small_stands"
                     (:class:`DeletedSmallStands`) for QA output.
+    backend:        what runs the automaton and the merges; the labels are the same.
     """
     cfg = {**DEFAULT_CFG, **(cfg or {})}
     weights = dict(cfg["variable_weights"])
@@ -604,6 +608,17 @@ def segment(features_raw, forest_type, ownership, valid_mask, cell_acres, cfg=No
     max_cells = max(min_cells, int(cfg["maximum_stand_acres"] / cell_acres))
     log(f"{int(valid_mask.sum()):,} valid cells; seed {cells_per_seed:.0f} cells, "
         f"min {min_cells}, max {max_cells}")
+
+    if backend.resolve() is Backend.RUST:
+        labels, segments = native_leto.segment(
+            std, forest_type, ownership, valid_mask, cfg,
+            similarity=similarity_raw if similarity_raw is not None else std,
+            cells_per_seed=cells_per_seed, min_cells=min_cells, max_cells=max_cells)
+        if info is not None:
+            cells = int(np.count_nonzero(valid_mask & (labels == 0)))
+            info["deleted_small_stands"] = DeletedSmallStands(segments, cells)
+        log(f"parent stands (SEG_ID): {int(labels.max(initial=0)):,}")
+        return labels
 
     labels = create_initial_segments(valid_mask, cells_per_seed, ownership)
     log(f"initial segments: {labels.max():,}")

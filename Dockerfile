@@ -24,11 +24,13 @@
 
 FROM ubuntu:24.04
 
+# cargo builds the Rust kernels (kernels/Cargo.toml pins what this release's can compile).
 # rclone from the distro archive rather than rclone.org or a GitHub release, both
 # of which egress policies commonly deny — the same reason scripts/claude-code-env-setup.sh
 # uses apt.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
+        cargo \
         curl \
         git \
         rclone \

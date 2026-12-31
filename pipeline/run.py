@@ -3,12 +3,14 @@ The ARTEMIS runner: a run directory's stands, through the trajectory library, to
 
     uv run python -m pipeline.run leto     <run_dir> --repair <raster run>
                                            (--county FIPS ... | --state FIPS) [--workers N]
-                                           [--layout plot|leto]
+                                           [--layout plot|leto] [--backend auto|python|rust]
     uv run python -m pipeline.run library  <run_dir> [--workers N] [--layout plot|leto]
+                                           [--engine fvssn_fortran|fvsjl]
     uv run python -m pipeline.run schedule <run_dir> [--restarts N] [--workers N]
                                            [--target-period 2022|2013_2024] [--targets <csv>]
                                            [--unit U ...] [--partition survey_unit|none]
                                            [--cost-form F]
+                                           [--backend auto|python|rust|rust_fast]
     uv run python -m pipeline.run schedule-merge <run_dir> [--targets <csv>]
     uv run python -m pipeline.run outputs  <run_dir> [--rasters all|activity|vegetation|none]
                                                      [--qa full|tables|none] [--grid <raster>]
@@ -66,18 +68,22 @@ from enum import Enum
 from pathlib import Path
 
 import pandas as pd
+import yaml
 
 from pipeline import run_area
 from pipeline.ids import as_id_series
+from pipeline.native import Backend, KernelsUnavailable
 from pipeline.run_area import AreaError
 from pipeline.s3_management import annealer
 from pipeline.s3_management.tpo_nrum import Period
 from pipeline.s4_fvs import trajectory_library as tl
+from pipeline.s4_fvs.fvsjl import FvsEngineKind
 from pipeline.schedule_partition import Partition
 
 STANDS = "stands.csv"
 FVS_DATA = "FVS_Data.db"
 LIBRARY = "library.csv"
+LIBRARY_RECORD = "library.json"         # the FVS engine that grew it
 CYCLES = "fvs_cycles.csv.gz"
 FAILURES = "fvs_failures.csv"
 PLAN = "plan.csv.gz"
@@ -134,11 +140,16 @@ def read_stands(run_dir: Path) -> pd.DataFrame:
     return stands
 
 
-def build_library(run_dir: Path, workers: int, layout: InventoryLayout, fvs_bin: Path) -> None:
+def default_engine() -> FvsEngineKind:
+    return FvsEngineKind(yaml.safe_load(annealer.PROJECTION.read_text())["fvs"]["engine"])
+
+
+def build_library(run_dir: Path, workers: int, layout: InventoryLayout, fvs_bin: Path,
+                  engine: FvsEngineKind = FvsEngineKind.FVSSN_FORTRAN) -> None:
     check_layout(run_dir, layout)
-    paths = tl.RunPaths(work=run_dir, data_db=run_dir / FVS_DATA, fvs_bin=fvs_bin)
+    paths = tl.RunPaths(work=run_dir, data_db=run_dir / FVS_DATA, fvs_bin=fvs_bin, engine=engine)
     if not (paths.cycles.exists() or paths.parts.exists()):
-        tl.check_fvs_bin(fvs_bin)      # nothing cached: FVS is needed, so say so before the wait
+        paths.check_engine()           # nothing cached: FVS is needed, so say so before the wait
     stands = read_stands(run_dir)
     with sqlite3.connect(run_dir / FVS_DATA) as con:
         trees = pd.read_sql(f"SELECT * FROM {layout.tables.tree}", con)
@@ -146,8 +157,10 @@ def build_library(run_dir: Path, workers: int, layout: InventoryLayout, fvs_bin:
     sdi = tl.stand_sdi_tables(trees)
     keyfiles: dict[str, str] = {}
     lib = tl.enumerate_library(tl.OPEN_LIBRARY, stands, sdi, keyfiles, tables=layout.tables,
-                               inventory=inventory)
+                               inventory=inventory, engine_tag=paths.engine_tag())
     lib.to_csv(run_dir / LIBRARY, index=False)
+    (run_dir / LIBRARY_RECORD).write_text(json.dumps(
+        {"engine": engine.value, "program": paths.engine_tag() or str(fvs_bin)}, indent=2))
     plt_of = dict(zip(lib["run_hash"], lib["PLT_CN"]))
     tl.run_fvs(keyfiles, plt_of, paths, workers)
 
@@ -173,7 +186,9 @@ def check_pilot(stands: pd.DataFrame, targeted: set[str]) -> None:
 
 
 def schedule(run_dir: Path, restarts: int, workers: int, cooling: float,
-             cost_form: str | None = None) -> dict:
+             cost_form: str | None = None,
+             backend: annealer.SearchBackend = annealer.SearchBackend.AUTO) -> dict:
+    backend = backend.resolve()
     stands = read_stands(run_dir)
     cfg = schedule_config(cooling, cost_form)
     caps = annealer.tpo_caps(cfg["target_period"])
@@ -181,13 +196,14 @@ def schedule(run_dir: Path, restarts: int, workers: int, cooling: float,
     library = pd.read_csv(run_dir / LIBRARY, dtype=ID_DTYPES)
     cycles = pd.read_csv(run_dir / CYCLES, dtype={"PLT_CN": str})
 
-    land, obj, greedy = annealer.build_landscape(stands, library, cycles, cfg, caps)
+    land, obj, greedy = annealer.build_landscape(stands, library, cycles, cfg, caps,
+                                                 backend=backend)
     del library, cycles   # the landscape holds what the search needs; don't fork them
     obj.reset(greedy)
     greedy_objective = obj.total()
     seeds = [cfg["seed"] + i for i in range(restarts)]
     t = time.perf_counter()
-    best, results = annealer.search(land, obj, cfg, greedy, seeds, workers)
+    best, results = annealer.search(land, obj, cfg, greedy, seeds, workers, backend)
     viol = obj.violation_vector(best["choice"])
 
     annealer.plan_frame(land, best["choice"], stands).to_csv(run_dir / PLAN, index=False)
@@ -201,6 +217,7 @@ def schedule(run_dir: Path, restarts: int, workers: int, cooling: float,
         "best_seed": best["seed"], "objective_best": best["objective"],
         "objective_greedy": greedy_objective, "evenflow_cost": annealer.evenflow_cost(viol),
         "target_period": cfg["target_period"], "cost_form": cfg["cost_form"].value,
+        "backend": backend.value,
     }
     (run_dir / SUMMARY).write_text(json.dumps(summary, indent=2))
     log.info("plan: objective %.4f (greedy %.4f), even-flow cost %.4f over %d stands",
@@ -240,7 +257,7 @@ def run_leto_stage(args: argparse.Namespace) -> None:
                       counties=args.counties or under_data_root(raw["counties"]["p010g_shp"],
                                                                 args.data_root),
                       region_dir=args.region_dir, workers=args.workers, layout=args.layout,
-                      species_lookup=species)
+                      species_lookup=species, backend=args.backend)
     for line in result.accounting.itertuples():
         log.info("leto: county %s (%s), %d units, %.1f ac (drift %.2f ac)", line.county_fips,
                  result.outcomes[line.county_fips], line.units, line.unit_acres,
@@ -263,7 +280,15 @@ def main(argv: list[str] | None = None) -> None:
     lib.add_argument("run_dir", type=Path)
     lib.add_argument("--workers", type=int, default=4)
     _layout_argument(lib, "--layout", "--inventory")
-    lib.add_argument("--fvs-bin", type=Path, default=tl.RunPaths.fvs_bin)
+    lib.add_argument("--engine", type=FvsEngineKind, default=None,
+                     choices=list(FvsEngineKind),
+                     metavar="{" + ",".join(e.value for e in FvsEngineKind) + "}",
+                     help="the FVS program: the Forest Service's (fvssn_fortran), or its Julia "
+                          "port (fvsjl; FVSJL_PROJECT and JULIA say where). Their runs never "
+                          "share a hash. Default: fvssn_fortran with --fvs-bin, else fvs.engine in "
+                          "config/projection.yaml")
+    lib.add_argument("--fvs-bin", type=Path, default=None,
+                     help="fvssn_fortran's program; default: FVSSN_BIN, else fvs/bin/FVSsn")
 
     leto = stages.add_parser("leto", help="a raster-repair run's counties to management units")
     leto.add_argument("run_dir", type=Path)
@@ -276,6 +301,10 @@ def main(argv: list[str] | None = None) -> None:
     where.add_argument("--state", default=None, metavar="FIPS",
                        help="every county of a state, by 2-digit FIPS, e.g. 12")
     leto.add_argument("--workers", type=int, default=1, help="counties run at once")
+    leto.add_argument("--backend", type=Backend, default=Backend.AUTO, choices=list(Backend),
+                      metavar="{" + ",".join(b.value for b in Backend) + "}",
+                      help="the segmentation's implementation; both give the same stands. "
+                           "auto (default) is rust where kernels/ is or can be built")
     _layout_argument(leto, "--layout")
     leto.add_argument("--species-crosswalk", type=Path, default=None,
                       help="the FVS species crosswalk, for --layout leto; default: "
@@ -313,6 +342,12 @@ def main(argv: list[str] | None = None) -> None:
     sch.add_argument("--cost-form", default=None,
                      choices=[f.value for f in annealer.CostForm],
                      help="default: harvest_volume.cost_form in config/projection.yaml")
+    sch.add_argument("--backend", type=annealer.SearchBackend,
+                     default=annealer.SearchBackend.AUTO, choices=list(annealer.SearchBackend),
+                     metavar="{" + ",".join(b.value for b in annealer.SearchBackend) + "}",
+                     help="the search's implementation: python and rust give the same plan; "
+                          "rust_fast is faster still and gives another plan of like quality; "
+                          "auto (default) is rust where kernels/ is or can be built")
 
     mrg = stages.add_parser("schedule-merge", help="merge survey-unit plans into the state's")
     mrg.add_argument("run_dir", type=Path)
@@ -355,7 +390,7 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         run_stage(parser, args)
-    except (tl.FvsCannotRun, AreaError) as e:
+    except (tl.FvsCannotRun, AreaError, KernelsUnavailable) as e:
         sys.exit(f"error: {e}")
 
 
@@ -363,7 +398,11 @@ def run_stage(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
     if args.stage == "leto":
         run_leto_stage(args)
     elif args.stage == "library":
-        build_library(args.run_dir, args.workers, args.layout, args.fvs_bin)
+        if args.fvs_bin and args.engine is FvsEngineKind.FVSJL:
+            parser.error("--fvs-bin is fvssn_fortran's program; --engine fvsjl does not run it")
+        engine = args.engine or (FvsEngineKind.FVSSN_FORTRAN if args.fvs_bin else default_engine())
+        build_library(args.run_dir, args.workers, args.layout,
+                      args.fvs_bin or tl.RunPaths.fvs_bin, engine)
     elif args.stage == "outputs":
         from pipeline import outputs_stage as stage
         try:
@@ -387,9 +426,10 @@ def run_stage(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
         cfg["target_period"] = (args.target_period.value if args.target_period
                                 else cfg["state_target_period"])
         sp.schedule_survey_units(args.run_dir, args.targets, cfg, args.restarts, args.workers,
-                                 args.unit)
+                                 args.unit, args.backend)
     else:
-        schedule(args.run_dir, args.restarts, args.workers, args.cooling, args.cost_form)
+        schedule(args.run_dir, args.restarts, args.workers, args.cooling, args.cost_form,
+                 args.backend)
 
 
 if __name__ == "__main__":

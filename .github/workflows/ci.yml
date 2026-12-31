@@ -39,6 +39,10 @@ jobs:
       - name: Lint
         run: uv run ruff check .
 
+      # Without them the tests that hold Rust to the Python's results would skip.
+      - name: Rust kernels
+        run: uv run python -m pipeline.native
+
       # tests/ was removed on 2026-09-14 in favour of executable documentation: the rules
       # are checks, the usage examples are doctests, and both run here.
       - name: Conventions

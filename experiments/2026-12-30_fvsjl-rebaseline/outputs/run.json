@@ -1,0 +1,12 @@
+{
+  "program": "fvsjl 0.4.1 7f606c603938",
+  "threads": 24,
+  "runs": 39461,
+  "seconds": 137.99011514999438,
+  "runs_per_second": 285.9697591896792,
+  "fvssn_failed": [
+    "55dc689979fe722f5146",
+    "96adc4981a5226e8cf8d",
+    "c6928634db9e248c78f1"
+  ]
+}

@@ -74,6 +74,19 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+step "Rust kernels"
+
+# Optional: the pipeline builds them itself on first use, and runs the slower Python (same
+# results) where it cannot. Building here puts them in the Docker image and says early if not.
+if ! have_python; then
+  warn "no environment yet — cannot check the Rust kernels"
+elif kernels="$(py -m pipeline.native $( (( CHECK_ONLY )) && echo --check ) 2>&1)"; then
+  ok "$(tail -n 1 <<<"$kernels")"
+else
+  warn "$kernels"
+fi
+
+# ---------------------------------------------------------------------------
 step "DuckDB sqlite extension"
 
 # research/restart_fidelity/compare_arms.py runs INSTALL sqlite, which downloads
