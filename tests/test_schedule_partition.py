@@ -108,7 +108,7 @@ def test_each_unit_writes_its_own_plan_and_the_merge_writes_the_state(tmp_path):
     # 12007 is in unit 2's TPO table but has no stands: reported, with zero volume.
     assert (dev.loc[dev["county_fips"] == "12007", "volume_cuft"] == 0).all()
     summary = json.loads((tmp_path / "summary.json").read_text())
-    assert summary["units_missing"] == [] and summary["stands"] == len(STANDS)
+    assert summary["units_without_stands"] == [] and summary["stands"] == len(STANDS)
     assert summary["per_unit"]["1"]["peak_pss_bytes"] >= 0
 
 
@@ -198,7 +198,7 @@ def test_one_whole_unit_of_a_state_is_scored_without_state_totals(tmp_path):
 
     dev = pd.read_csv(tmp_path / "deviation_by_cycle.csv")
     assert set(dev["level"]) == {"county", "survey_unit_owner_group"}
-    assert _summary(tmp_path)["units_missing"] == []
+    assert _summary(tmp_path)["units_without_stands"] == []
 
 
 def test_units_scheduled_for_different_periods_do_not_merge(tmp_path):
@@ -210,6 +210,84 @@ def test_units_scheduled_for_different_periods_do_not_merge(tmp_path):
 
     with pytest.raises(SystemExit, match="different target_period"):
         run.main(["schedule-merge", str(tmp_path)])
+
+
+def test_a_merge_missing_a_survey_unit_is_refused(tmp_path):
+    _run_dir(tmp_path)
+    _schedule(tmp_path, _targets(tmp_path), "--unit", "1")
+
+    with pytest.raises(SystemExit, match=r"survey unit 2 is not scheduled"):
+        run.main(["schedule-merge", str(tmp_path)])
+    assert not (tmp_path / "plan.csv.gz").exists()
+    assert not (tmp_path / "deviation_by_cycle.csv").exists()
+
+
+def test_a_survey_unit_without_stands_is_not_missing(tmp_path):
+    _run_dir(tmp_path)
+    stands = pd.read_csv(tmp_path / run.STANDS, dtype=str)
+    stands[stands["county_fips"] != "12005"].to_csv(tmp_path / run.STANDS, index=False)
+
+    _schedule(tmp_path, _targets(tmp_path))     # unit 2 is held, but has nothing to schedule
+
+    summary = _summary(tmp_path)
+    assert (summary["units_scheduled"], summary["units_without_stands"]) == (["1"], ["2"])
+
+
+def test_units_scheduled_under_different_configs_do_not_merge(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    _schedule(tmp_path, targets, "--unit", "1")
+    _schedule(tmp_path, targets, "--unit", "2", "--restarts", "3")
+
+    with pytest.raises(SystemExit, match=r"(?s)different config_hash.*unit 1.*unit 2"):
+        run.main(["schedule-merge", str(tmp_path)])
+    assert not (tmp_path / "plan.csv.gz").exists()
+
+    _schedule(tmp_path, targets)                # the remedy the error names
+    assert _summary(tmp_path)["units_scheduled"] == ["1", "2"]
+
+
+def test_units_scheduled_from_different_inputs_do_not_merge(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    _schedule(tmp_path, targets, "--unit", "1")
+    library = pd.read_csv(tmp_path / run.LIBRARY, dtype=str)
+    library.assign(note="rebuilt").to_csv(tmp_path / run.LIBRARY, index=False)
+    _schedule(tmp_path, targets, "--unit", "2")
+
+    with pytest.raises(SystemExit, match=r"(?s)different inputs_hash.*unit 1.*unit 2"):
+        run.main(["schedule-merge", str(tmp_path)])
+    assert not (tmp_path / "plan.csv.gz").exists()
+
+
+@pytest.mark.parametrize("command", [
+    ["schedule-merge"],                                  # the units' hashes still agree
+    ["schedule", "--target-period", "2022"],             # unit 1 moves on, unit 2 cannot
+])
+def test_a_unit_left_from_an_earlier_run_is_named(tmp_path, command):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    _schedule(tmp_path, targets, "--unit", "1", "2")
+    stands = pd.read_csv(tmp_path / run.STANDS, dtype=str)
+    stands[stands["county_fips"] != "12005"].to_csv(tmp_path / run.STANDS, index=False)
+
+    stage, *options = command
+    with pytest.raises(SystemExit, match="survey unit 2 has no stands in this run: move"):
+        run.main([stage, str(tmp_path), "--targets", str(targets), *options,
+                  *(["--restarts", "1", "--workers", "1"] if stage == "schedule" else [])])
+    assert not (tmp_path / "plan.csv.gz").exists()
+
+
+def test_merging_after_the_library_changed_warns(tmp_path, caplog):
+    _run_dir(tmp_path)
+    _schedule(tmp_path, _targets(tmp_path))
+    assert "changed after the units" not in caplog.text
+
+    library = pd.read_csv(tmp_path / run.LIBRARY, dtype=str)
+    library.assign(note="rebuilt").to_csv(tmp_path / run.LIBRARY, index=False)
+    run.main(["schedule-merge", str(tmp_path)])
+
+    assert "changed after the units" in caplog.text
 
 
 def test_merging_with_nothing_scheduled_says_so(tmp_path):
