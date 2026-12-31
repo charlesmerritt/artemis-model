@@ -261,6 +261,19 @@ def test_units_scheduled_from_different_inputs_do_not_merge(tmp_path):
     assert not (tmp_path / "plan.csv.gz").exists()
 
 
+@pytest.mark.skipif(not native.available(), reason="no Rust kernels and no cargo")
+def test_a_unit_from_the_fast_search_does_not_merge_with_an_exact_one(tmp_path):
+    _run_dir(tmp_path)
+    targets = _targets(tmp_path)
+    _schedule(tmp_path, targets, "--unit", "1", "--backend", "python")
+    _schedule(tmp_path, targets, "--unit", "2", "--backend", "rust")
+    run.main(["schedule-merge", str(tmp_path)])          # the same search, so one plan
+
+    _schedule(tmp_path, targets, "--unit", "2", "--backend", "rust_fast")
+    with pytest.raises(SystemExit, match=r"(?s)different config_hash.*unit 1.*unit 2"):
+        run.main(["schedule-merge", str(tmp_path)])
+
+
 @pytest.mark.parametrize("command", [
     ["schedule-merge"],                                  # the units' hashes still agree
     ["schedule", "--target-period", "2022"],             # unit 1 moves on, unit 2 cannot

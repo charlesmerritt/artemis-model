@@ -57,7 +57,8 @@ SMALL = {"initial_seed_acres": 16.0, "minimum_stand_acres": 9.0, "maximum_stand_
 @pytest.mark.parametrize("cfg", [
     *({"remaining_small_stand_action": a} for a in leto_ca.SmallStandAction),
     {"use_eight_neighbors": True}, {"merge_similar_stands": False},
-    {"similar_merge_max_similarity_difference": None, "similar_merge_require_same_fortypcd": False}],
+    {"similar_merge_max_similarity_difference": None, "similar_merge_require_same_fortypcd": False},
+    {"similar_merge_similarity_name": "SITE_INDEX"}],      # not supplied, so no gate
     ids=str)
 def test_rust_stands_are_the_pythons(seed, cfg):
     (python, info), (rust, rust_info) = _both(_county(seed), {**SMALL, **cfg})
@@ -135,4 +136,12 @@ def test_a_library_named_by_hand_must_be_this_source(fresh, monkeypatch, tmp_pat
     monkeypatch.setenv("ARTEMIS_KERNELS", str(tmp_path / "old.so"))
 
     with pytest.raises(KernelsUnavailable, match="is not built from"):
+        native.load()
+
+
+def test_a_library_this_machine_cannot_load_is_unavailable(fresh, monkeypatch, tmp_path):
+    (tmp_path / "other.so").write_bytes((native.MARK + native.source_digest()).encode())
+    monkeypatch.setenv("ARTEMIS_KERNELS", str(tmp_path / "other.so"))
+
+    with pytest.raises(KernelsUnavailable, match="does not load"):
         native.load()

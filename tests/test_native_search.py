@@ -89,3 +89,23 @@ def test_the_fast_search_reports_the_objective_of_the_plan_it_returns():
     obj.reset(best["choice"])
     assert obj.total() == pytest.approx(best["objective"], rel=1e-9)
     assert best["objective"] < seeded
+
+
+BOTH = [A.SearchBackend.PYTHON, pytest.param(A.SearchBackend.RUST, marks=built)]
+
+
+@pytest.mark.parametrize("backend", BOTH)
+def test_a_case_with_no_harvest_is_refused_alike(backend):
+    units, library, cycles, cfg, caps = _case(A.CostForm.CHI_SQUARED)
+    cycles["removed_merch_cuft_per_ac"] = 0.0
+    with pytest.raises(AssertionError, match="no default trajectory carries a harvest"):
+        A.build_landscape(units, library, cycles, cfg, caps, backend=backend)
+
+
+@built
+def test_a_case_with_nothing_to_choose_is_refused():
+    units, library, cycles, cfg, caps = _case(A.CostForm.CHI_SQUARED)
+    land, obj, greedy = A.build_landscape(units, library, cycles, cfg, caps)
+    land.decision_stands = []
+    with pytest.raises(AssertionError, match="nothing to search"):
+        A.search(land, obj, cfg, greedy, [1], 1, A.SearchBackend.RUST)
