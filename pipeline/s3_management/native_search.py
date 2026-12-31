@@ -1,7 +1,6 @@
 """
-The annealer's search and greedy seed in Rust (`kernels/`), called through ctypes.
-
-    cargo build --release --manifest-path kernels/Cargo.toml
+The annealer's search and greedy seed in Rust (`kernels/`), called through ctypes
+(`pipeline.native` builds and loads them).
 
 `search` and `greedy_seed` take the arguments of the `annealer` functions they stand in for;
 callers choose between them with `annealer.SearchBackend`. The exact search repeats CPython's
@@ -12,70 +11,22 @@ same cost changes by a shorter formula whose last bits differ, so it finds other
 from __future__ import annotations
 
 import ctypes as C
-import functools
 import math
-import os
-from pathlib import Path
 
 import numpy as np
 
+from pipeline.native import array as _in
+from pipeline.native import load, struct
+from pipeline.native import pointer as _p
+from pipeline.native import size as _z
 from pipeline.s3_management import annealer
 from pipeline.s3_management import harvest_scheduler as hs
 
-CRATE = Path(__file__).resolve().parents[2] / "kernels"
-LIBRARY = Path(os.environ.get("ARTEMIS_KERNELS",
-                              CRATE / "target/release/libartemis_kernels.so"))
-BUILD = f"cargo build --release --manifest-path {CRATE / 'Cargo.toml'}"
-ABI_VERSION = 1                # `artemis_abi_version` in kernels/src/lib.rs
-
-
-class KernelsUnavailable(RuntimeError):
-    """The Rust kernels are not built, or were built from another version of the crate."""
-
-
-@functools.cache
-def load(path: Path = LIBRARY) -> C.CDLL:
-    try:
-        lib = C.CDLL(str(path))
-        version = lib.artemis_abi_version()
-    except (OSError, AttributeError) as e:
-        raise KernelsUnavailable(f"no usable Rust kernels at {path}\n  build them: {BUILD}") from e
-    if version != ABI_VERSION:
-        raise KernelsUnavailable(f"{path} has kernel ABI {version}, not {ABI_VERSION}\n"
-                                 f"  rebuild it: {BUILD}")
-    lib.artemis_search.restype = lib.artemis_segment.restype = None
-    lib.artemis_greedy.restype = C.c_size_t
-    return lib
-
-
-def available() -> bool:
-    try:
-        load()
-    except KernelsUnavailable:
-        return False
-    return True
-
-
-def _struct(name: str, doubles: list[str], ints: list[str]) -> type[C.Structure]:
-    return type(name, (C.Structure,), {"_fields_": [(f, C.c_double) for f in doubles]
-                                       + [(f, C.c_int64) for f in ints]})
-
-
-Schedule = _struct("Schedule", ["initial_temperature", "initial_accept_rate", "cooling",
+Schedule = struct("Schedule", ["initial_temperature", "initial_accept_rate", "cooling",
                                 "min_temperature", "frozen_accept_rate", "p_single"],
                    ["iterations", "stall_levels", "stall_when_frozen", "exact"])
-Outcome = _struct("Outcome", ["objective", "initial_temperature", "seconds"],
+Outcome = struct("Outcome", ["objective", "initial_temperature", "seconds"],
                   ["levels", "proposed", "accepted"])
-def _in(values, dtype) -> np.ndarray:
-    return np.ascontiguousarray(values, dtype=dtype)
-
-
-def _p(a: np.ndarray) -> C.c_void_p:
-    return C.c_void_p(a.ctypes.data)
-
-
-def _z(n: int) -> C.c_size_t:
-    return C.c_size_t(n)
 
 
 def search(land, obj, cfg: dict, greedy: list[int], seeds: list[int], workers: int,

@@ -3,7 +3,7 @@ The ARTEMIS runner: a run directory's stands, through the trajectory library, to
 
     uv run python -m pipeline.run leto     <run_dir> --repair <raster run>
                                            (--county FIPS ... | --state FIPS) [--workers N]
-                                           [--layout plot|leto]
+                                           [--layout plot|leto] [--backend auto|python|rust]
     uv run python -m pipeline.run library  <run_dir> [--workers N] [--layout plot|leto]
                                            [--engine fvssn_fortran|fvsjl]
     uv run python -m pipeline.run schedule <run_dir> [--restarts N] [--workers N]
@@ -71,9 +71,9 @@ import yaml
 
 from pipeline import run_area
 from pipeline.ids import as_id_series
+from pipeline.native import Backend, KernelsUnavailable
 from pipeline.run_area import AreaError
 from pipeline.s3_management import annealer
-from pipeline.s3_management.native_search import KernelsUnavailable
 from pipeline.s3_management.tpo_nrum import Period
 from pipeline.s4_fvs import trajectory_library as tl
 from pipeline.s4_fvs.fvsjl import FvsEngineKind
@@ -256,7 +256,7 @@ def run_leto_stage(args: argparse.Namespace) -> None:
                       counties=args.counties or under_data_root(raw["counties"]["p010g_shp"],
                                                                 args.data_root),
                       region_dir=args.region_dir, workers=args.workers, layout=args.layout,
-                      species_lookup=species)
+                      species_lookup=species, backend=args.backend)
     for line in result.accounting.itertuples():
         log.info("leto: county %s (%s), %d units, %.1f ac (drift %.2f ac)", line.county_fips,
                  result.outcomes[line.county_fips], line.units, line.unit_acres,
@@ -300,6 +300,10 @@ def main(argv: list[str] | None = None) -> None:
     where.add_argument("--state", default=None, metavar="FIPS",
                        help="every county of a state, by 2-digit FIPS, e.g. 12")
     leto.add_argument("--workers", type=int, default=1, help="counties run at once")
+    leto.add_argument("--backend", type=Backend, default=Backend.AUTO, choices=list(Backend),
+                      metavar="{" + ",".join(b.value for b in Backend) + "}",
+                      help="the segmentation's implementation; both give the same stands. "
+                           "auto (default) is rust where kernels/ is or can be built")
     _layout_argument(leto, "--layout")
     leto.add_argument("--species-crosswalk", type=Path, default=None,
                       help="the FVS species crosswalk, for --layout leto; default: "
@@ -342,7 +346,7 @@ def main(argv: list[str] | None = None) -> None:
                      metavar="{" + ",".join(b.value for b in annealer.SearchBackend) + "}",
                      help="the search's implementation: python and rust give the same plan; "
                           "rust_fast is faster still and gives another plan of like quality; "
-                          "auto (default) is rust where kernels/ is built, else python")
+                          "auto (default) is rust where kernels/ is or can be built")
 
     mrg = stages.add_parser("schedule-merge", help="merge survey-unit plans into the state's")
     mrg.add_argument("run_dir", type=Path)

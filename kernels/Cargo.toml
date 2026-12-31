@@ -2,6 +2,7 @@
 name = "artemis-kernels"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.75"          # Ubuntu 24.04's, which the Dockerfile installs
 
 [lib]
 crate-type = ["cdylib", "rlib"]

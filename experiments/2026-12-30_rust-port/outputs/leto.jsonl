@@ -1,5 +1,5 @@
-{"county": "Baker", "cells": 1378627, "python_s": 17.753, "rust_s": 2.159, "speedup": 8.2, "segments_python": 11544, "segments_python_stable_sort": 11551, "segments_rust": 11551, "rust_equals_stable_python": true, "current_python_equals_stable": false}
-{"county": "Columbia", "cells": 1544763, "python_s": 19.185, "rust_s": 2.292, "speedup": 8.4, "segments_python": 19941, "segments_python_stable_sort": 19949, "segments_rust": 19949, "rust_equals_stable_python": true, "current_python_equals_stable": false}
-{"county": "Hamilton", "cells": 946063, "python_s": 12.615, "rust_s": 1.442, "speedup": 8.7, "segments_python": 17735, "segments_python_stable_sort": 17734, "segments_rust": 17734, "rust_equals_stable_python": true, "current_python_equals_stable": false}
-{"county": "Suwannee", "cells": 906988, "python_s": 12.509, "rust_s": 1.665, "speedup": 7.5, "segments_python": 20723, "segments_python_stable_sort": 20724, "segments_rust": 20724, "rust_equals_stable_python": true, "current_python_equals_stable": false}
-{"county": "Union", "cells": 506335, "python_s": 6.895, "rust_s": 0.816, "speedup": 8.4, "segments_python": 5624, "segments_python_stable_sort": 5624, "segments_rust": 5624, "rust_equals_stable_python": true, "current_python_equals_stable": false}
+{"county": "Baker", "cells": 1378627, "stands": 11544, "python_s": 16.94, "rust_s": 2.15, "speedup": 7.9, "cells_differing": 0, "info_identical": true}
+{"county": "Columbia", "cells": 1544763, "stands": 19941, "python_s": 17.79, "rust_s": 2.28, "speedup": 7.8, "cells_differing": 0, "info_identical": true}
+{"county": "Hamilton", "cells": 946063, "stands": 17735, "python_s": 12.14, "rust_s": 1.46, "speedup": 8.3, "cells_differing": 0, "info_identical": true}
+{"county": "Suwannee", "cells": 906988, "stands": 20723, "python_s": 11.88, "rust_s": 1.65, "speedup": 7.2, "cells_differing": 0, "info_identical": true}
+{"county": "Union", "cells": 506335, "stands": 5624, "python_s": 6.27, "rust_s": 0.83, "speedup": 7.5, "cells_differing": 0, "info_identical": true}

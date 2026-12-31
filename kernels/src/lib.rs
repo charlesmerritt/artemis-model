@@ -1,6 +1,6 @@
-//! ARTEMIS hot loops behind a C ABI. `pipeline/s3_management/native_search.py` is the ctypes side of
-//! the scheduler's and owns every buffer; `artemis_segment` is only called from
-//! `experiments/2026-12-30_rust-port`.
+//! ARTEMIS hot loops behind a C ABI. `pipeline/s3_management/native_search.py` and
+//! `pipeline/native_leto.py` are the ctypes side and own every buffer. `pipeline/native.py` builds
+//! this crate, and runs it only when `ARTEMIS_SOURCE` matches the source at hand.
 #![allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
 
 pub mod anneal;
@@ -10,11 +10,8 @@ pub mod pyrandom;
 
 use std::slice::{from_raw_parts as arr, from_raw_parts_mut as arr_mut};
 
-/// Raised with every change to a signature or a `repr(C)` struct, so a stale build is refused.
 #[no_mangle]
-pub extern "C" fn artemis_abi_version() -> u32 {
-    1
-}
+pub static ARTEMIS_SOURCE: &str = concat!("artemis-kernels-source:", env!("ARTEMIS_SOURCE"));
 
 #[no_mangle]
 pub unsafe extern "C" fn artemis_search(
@@ -62,11 +59,14 @@ pub unsafe extern "C" fn artemis_greedy(
 pub unsafe extern "C" fn artemis_segment(
     rows: usize, cols: usize, n_features: usize, valid: *const u8, forest: *const i32,
     owner: *const i16, features: *const f32, weights: *const f64, forest_weight: f64,
-    similarity: *const f64, params: *const leto::Params, labels: *mut i32,
-) {
+    similarity: *const f64, params: *const leto::Params, order: leto::Order,
+    labels: *mut i32,
+) -> i64 {
     let size = rows * cols;
     let grid = leto::Grid::new(rows, cols, arr(valid, size), arr(forest, size), arr(owner, size),
                                arr(features, n_features * size), arr(weights, n_features),
                                forest_weight, arr(similarity, size));
-    arr_mut(labels, size).copy_from_slice(&leto::segment(&grid, &*params));
+    let (result, deleted) = leto::segment(&grid, &*params, order);
+    arr_mut(labels, size).copy_from_slice(&result);
+    deleted
 }

@@ -1,7 +1,9 @@
 //! `pipeline/leto_ca.py::segment`, from the standardised features on.
 //!
-//! Labels and their numbering match the NumPy/SciPy code, except that ties in the small-segment
-//! order are broken by segment ID (`np.argsort`'s default sort leaves them unspecified).
+//! Labels and their numbering match the NumPy/SciPy code.
+
+/// `np.argsort` of `n` counts. NumPy leaves the order of ties unspecified, so it is asked for it.
+pub type Order = extern "C" fn(n: usize, counts: *const i64, order: *mut i64);
 
 pub struct Grid<'a> {
     pub rows: usize,
@@ -419,16 +421,18 @@ fn adjacency(labels: &[i32], cols: usize) -> Vec<(u32, u32, i64)> {
     out
 }
 
-fn merge_small(mut labels: Vec<i32>, g: &Grid, p: &Params, max_cells: i64) -> Vec<i32> {
+fn merge_small(mut labels: Vec<i32>, g: &Grid, p: &Params, max_cells: i64, order: Order) -> Vec<i32> {
     let nf = g.n_features;
     loop {
         let mut st = statistics(&labels, g);
-        let mut small: Vec<u32> =
+        let small: Vec<u32> =
             (1..st.n as u32).filter(|&s| (1..p.min_cells).contains(&st.counts[s as usize])).collect();
         if small.is_empty() {
             return labels;
         }
-        small.sort_by_key(|&s| st.counts[s as usize]);
+        let sizes: Vec<i64> = small.iter().map(|&s| st.counts[s as usize]).collect();
+        let mut visit = vec![0i64; small.len()];
+        order(small.len(), sizes.as_ptr(), visit.as_mut_ptr());
         let pairs = adjacency(&labels, g.cols);
         let mut near: Vec<Vec<(u32, i64)>> = vec![Vec::new(); st.n];
         for &(a, b, shared) in &pairs {
@@ -438,7 +442,8 @@ fn merge_small(mut labels: Vec<i32>, g: &Grid, p: &Params, max_cells: i64) -> Ve
         let mut parent: Vec<u32> = (0..st.n as u32).collect();
         let mut size = st.counts.clone();
         let mut merged = 0;
-        for &s in &small {
+        for &v in &visit {
+            let s = small[v as usize];
             let src = s as usize;
             if root(&mut parent, s) != s || size[src] >= p.min_cells {
                 continue;
@@ -548,22 +553,25 @@ fn merge_similar(mut labels: Vec<i32>, g: &Grid, p: &Params) -> Vec<i32> {
     labels
 }
 
-pub fn segment(g: &Grid, p: &Params) -> Vec<i32> {
+/// The labels, and how many segments `small_action` 2 deleted.
+pub fn segment(g: &Grid, p: &Params, order: Order) -> (Vec<i32>, i64) {
+    let mut deleted = 0;
     let labels = reassign(initial_segments(g, p.block_side as usize), g, p);
     let labels = split_disconnected(&labels, g.cols);
     let labels = split_disconnected(&split_oversized(&labels, g, p.max_cells as usize), g.cols);
-    let mut labels = merge_small(labels, g, p, p.max_cells);
+    let mut labels = merge_small(labels, g, p, p.max_cells, order);
     if p.merge_similar != 0 {
         labels = merge_similar(labels, g, p);
     }
     match p.small_action {
-        1 => labels = merge_small(labels, g, p, i64::MAX / 2),
+        1 => labels = merge_small(labels, g, p, i64::MAX / 2, order),
         2 => {
             let counts = cell_counts(&labels, segment_count(&labels));
+            deleted = counts.iter().filter(|&&c| c > 0 && c < p.min_cells).count() as i64;
             labels.iter_mut().filter(|l| counts[**l as usize] < p.min_cells).for_each(|l| *l = 0);
         }
         _ => {}
     }
     // Numbered 1..n without gaps already, so `renumber_segments` has nothing left to do.
-    split_disconnected(&labels, g.cols)
+    (split_disconnected(&labels, g.cols), deleted)
 }

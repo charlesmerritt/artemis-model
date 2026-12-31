@@ -165,6 +165,7 @@ from shapely.geometry import box, shape
 from pipeline import leto_attributes as la
 from pipeline import timberland
 from pipeline import leto_ca, leto_donors, leto_layout, leto_proximity, leto_qa, leto_riparian
+from pipeline.native import Backend
 from pipeline.leto_database import DatabaseMode, SamplingDesign
 from pipeline.leto_proximity import ProximityPlan, ProximitySettings
 from pipeline.leto_speckle import MergeCost, SpeckleSettings, UnitClass, merge_speckle
@@ -551,8 +552,8 @@ def _forest_type(cells: CountyCells, grids: dict[str, np.ndarray]) -> np.ndarray
     return np.where(cells.valid, np.nan_to_num(grids["FORTYPCD"], nan=0), 0).astype(np.int32)
 
 
-def segment(cells: CountyCells, grids: dict[str, np.ndarray], settings: LetoSettings
-            ) -> tuple[np.ndarray, leto_ca.DeletedSmallStands]:
+def segment(cells: CountyCells, grids: dict[str, np.ndarray], settings: LetoSettings,
+            backend: Backend = Backend.PYTHON) -> tuple[np.ndarray, leto_ca.DeletedSmallStands]:
     """LETO's CA and small-stand action, owner classes as hard edges.
 
     Returns the int32 parent labels and what the ``delete`` action removed (nothing otherwise).
@@ -563,7 +564,7 @@ def segment(cells: CountyCells, grids: dict[str, np.ndarray], settings: LetoSett
     seg = leto_ca.segment({n: grids[n] for n in CONTINUOUS}, forest_type, ownership, cells.valid,
                           cells.cell_acres, cfg=settings.segmentation,
                           similarity_raw={"STDAGE": np.nan_to_num(grids["STDAGE"], nan=0.0)},
-                          info=info, log=log.debug)
+                          info=info, log=log.debug, backend=backend)
     return seg, info["deleted_small_stands"]
 
 
@@ -1084,6 +1085,7 @@ class CountyJob:
     layout: InventoryLayout = InventoryLayout.PLOT
     species_lookup: Mapping[str, str] = dataclasses.field(default_factory=dict)  # LETO layout: FVS crosswalk
     memory_scope: leto_qa.MemoryScope = leto_qa.MemoryScope.PROCESS
+    backend: Backend = Backend.PYTHON         # changes no output, so no part of ``input_sha256``
 
 
 @dataclass(frozen=True)
@@ -1109,7 +1111,7 @@ def run_county(job: CountyJob) -> CountyResult:
                        settings.forest_eligibility)
     grids, _sources = la.attribute_rasters(cells.treemap, cells.valid, attrs.records)
     clock.lap("attributes")
-    seg, deleted = segment(cells, grids, settings)
+    seg, deleted = segment(cells, grids, settings, job.backend)
     if deleted.segments:
         log.info("leto: county %s: deleted %d undersized stands, %d forest cells (%.2f ac)",
                  place.fips, deleted.segments, deleted.cells, deleted.acres(cells.cell_acres))
@@ -1413,7 +1415,8 @@ def run_leto(run_dir: Path, *, repair: Path, vat: pd.DataFrame, counties: Path,
              fips: Sequence[str] | None = None, report: Sequence[str] | None = None, region_dir: Path | None = None,
              settings: LetoSettings | None = None, workers: int = 1,
              layout: InventoryLayout = InventoryLayout.PLOT,
-             species_lookup: Mapping[str, str] | None = None) -> LetoRun:
+             species_lookup: Mapping[str, str] | None = None,
+             backend: Backend = Backend.AUTO) -> LetoRun:
     """Run the counties ``fips`` of ``repair`` (default: every one its manifest lists) into ``run_dir``.
 
     ``report``, the counties later stages report, is recorded and changes nothing here.
@@ -1423,12 +1426,14 @@ def run_leto(run_dir: Path, *, repair: Path, vat: pd.DataFrame, counties: Path,
     county's region's. A county whose recorded input hash matches is skipped; the rest run,
     ``workers`` at a time. A county that fails is recorded as failed, the others still finish,
     and the first failure is raised with no run-level output written. The LETO ``layout`` needs
-    ``species_lookup``, the FVS species crosswalk (FIA code -> SN species).
+    ``species_lookup``, the FVS species crosswalk (FIA code -> SN species). ``backend`` runs the
+    segmentation; either gives the same labels.
     """
     repair, run_dir = Path(repair), Path(run_dir)
     if not (repair / RUN_MANIFEST).exists():
         raise FileNotFoundError(f"{repair / RUN_MANIFEST} is missing: not a raster-repair run folder")
     requested = sorted(set(fips or manifest_counties(repair)))
+    backend = backend.resolve()                         # any build happens here, not in each worker
     planner = _Planner(run_dir, repair, vat, counties, region_dir, settings, layout, species_lookup)
     jobs = [planner.job(f) for f in requested]          # every input checked before any work
 
@@ -1442,7 +1447,7 @@ def run_leto(run_dir: Path, *, repair: Path, vat: pd.DataFrame, counties: Path,
             outcomes[county_fips] = CountyOutcome.SKIPPED
             entries[county_fips] = previous[county_fips]
         else:
-            todo.append(job)
+            todo.append(replace(job, backend=backend))
     record = {
         "stage": "leto", "layout": layout.value,
         **({} if report is None else {REPORT: sorted(report)}),

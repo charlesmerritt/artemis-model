@@ -5,11 +5,11 @@ import json
 import pandas as pd
 import pytest
 
+from pipeline import native
 from pipeline import run
 from pipeline import run_area
 from pipeline import schedule_partition as sp
 from pipeline.s3_management import annealer
-from pipeline.s3_management import native_search
 from pipeline.s3_management import tpo_nrum as tn
 
 CUT = "pine_plantation_short_rotation"
@@ -257,7 +257,7 @@ def test_a_federal_stand_without_the_split_stops_the_run(tmp_path):
         _schedule(tmp_path, _targets(tmp_path))
 
 
-@pytest.mark.skipif(not native_search.available(), reason="Rust kernels not built")
+@pytest.mark.skipif(not native.available(), reason="no Rust kernels and no cargo")
 def test_only_the_fast_backend_makes_a_finished_unit_run_again(tmp_path):
     _run_dir(tmp_path)
     targets = _targets(tmp_path)

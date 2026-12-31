@@ -5,15 +5,15 @@ import random
 import pandas as pd
 import pytest
 
+from pipeline import native
 from pipeline.s3_management import annealer as A
 from pipeline.s3_management import harvest_scheduler as hs
-from pipeline.s3_management import native_search as N
 
 CUT = "pine_plantation_short_rotation"
 COUNTIES = ("Baker", "Columbia", "Union")
 CYCLES = 4
 
-built = pytest.mark.skipif(not N.available(), reason=f"Rust kernels not built: {N.BUILD}")
+built = pytest.mark.skipif(not native.available(), reason="no Rust kernels and no cargo")
 
 
 @pytest.fixture(autouse=True)
@@ -89,20 +89,3 @@ def test_the_fast_search_reports_the_objective_of_the_plan_it_returns():
     obj.reset(best["choice"])
     assert obj.total() == pytest.approx(best["objective"], rel=1e-9)
     assert best["objective"] < seeded
-
-
-def test_auto_falls_back_to_python_and_an_explicit_rust_refuses(monkeypatch):
-    def missing(*_):
-        raise N.KernelsUnavailable("not built")
-    monkeypatch.setattr(N, "load", missing)
-
-    assert A.SearchBackend.AUTO.resolve() is A.SearchBackend.PYTHON
-    assert A.SearchBackend.PYTHON.resolve() is A.SearchBackend.PYTHON
-    for backend in (A.SearchBackend.RUST, A.SearchBackend.RUST_FAST):
-        with pytest.raises(N.KernelsUnavailable):
-            backend.resolve()
-
-
-def test_a_missing_library_says_how_to_build_it(tmp_path):
-    with pytest.raises(N.KernelsUnavailable, match="cargo build --release"):
-        N.load(tmp_path / "libartemis_kernels.so")

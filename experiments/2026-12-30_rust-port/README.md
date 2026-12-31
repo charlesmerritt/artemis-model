@@ -4,13 +4,15 @@
 dependencies, called through ctypes) and run on the real FL5 inputs. The search gains 10-21x.
 FVS then dominates, and FVSjl shortens that (`../2026-12-30_fvsjl-rebaseline`).
 
-The search is now `schedule --backend rust`, used by default once `kernels/` is built.
+Both are now what the pipeline runs: `leto` and `schedule` take `--backend auto|python|rust`, and
+`auto` builds and uses the kernels wherever `cargo` is installed. `pipeline/native.py` never runs
+a library built from other source.
 
 | Step | Python | Rust | Gain | Output |
 | --- | --- | --- | --- | --- |
 | Search, 11 restarts to convergence | 57 min (archived log) | 5.5 min exact, 2.7 min fast | 10x, 21x | exact: identical in every check |
 | Greedy seed | 4 min 15 s (archived log) | 2.5 s, 1.7 s of it policy lookups left in Python | 100x | identical |
-| LETO `segment`, five counties | 6.9-19.2 s | 0.8-2.3 s | 7.5-8.7x | identical to Python with a stable sort |
+| LETO `segment`, five counties | 6.9-19.2 s | 0.8-2.3 s | 7.5-8.7x | identical: no cell differs in any of the five |
 
 Landscape: the golden FL5 run, 102,109 stands and 3,201,852 options. Machine: i9-14900HX, 11 workers.
 
@@ -31,10 +33,10 @@ whole here, `leto` was not:
 
 | Stage | Before | Now | With |
 | --- | --- | --- | --- |
-| `leto` (one worker) | 7 min | 7 min | not wired in; `segment` would save about 2 min |
+| `leto` (one worker) | 7 min | about 5 min (estimate) | `segment` in Rust; it was 35% of the stage |
 | `library` | 42 min | 4 min | `--engine fvsjl --workers 24` |
 | `schedule` | 49 min + greedy seed | 6 min | `--backend rust`, exact |
-| Total | about 1 h 40 min | about 17 min | |
+| Total | about 1 h 40 min | about 15 min | |
 
 The rest of `leto` is mostly maps, riparian overlays and donor weights. Those were not ported or profiled.
 
@@ -44,12 +46,12 @@ The rest of `leto` is mostly maps, riparian overlays and donor weights. Those we
   `iterrows`, 100 passes over. Plain arrays should fix most of it without Rust (not tried).
 - **LETO's stands depend on an unstable sort.** `merge_small_segments` orders ties with `np.argsort`'s
   default, which NumPy leaves unspecified and may vary by CPU. A stable sort changes 0.6-2.3% of
-  stands, holding 3-8% of forest cells (`sort_ties.py`). `kind="stable"` fixes it, but moves every
+  stands, holding 3-8% of forest cells. The kernel therefore asks NumPy for its order, so Rust and
+  Python agree on one machine. `kind="stable"` would make machines agree too, but moves every
   published LETO result slightly.
 
 ## Run it
 
-    cargo build --release --manifest-path kernels/Cargo.toml
     export PYTHONPATH=$PWD:$PWD/experiments/2026-12-30_rust-port
     python experiments/2026-12-30_rust-port/bench_leto.py 12125
     python experiments/2026-12-30_rust-port/check_anneal.py /tmp/land.pkl hot 2

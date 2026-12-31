@@ -83,7 +83,8 @@ uv run python weekly-artifact/2026-08-31/make_fvs_batch.py --workers 4 --allow-e
 uv run python weekly-artifact/2026-08-31/make_annealed_plan.py
 
 # A whole run, stage by stage (python -m pipeline.run --help), on the fast engines
-cargo build --release --manifest-path kernels/Cargo.toml    # the Rust search; `schedule` uses it if built
+# `leto` and `schedule` run in Rust, built on first use if `cargo` is installed (rustup.rs);
+# --backend python runs the slower Python, with the same results.
 export FVSJL_PROJECT=<FVSjl checkout> JULIA=<julia>         # github.com/bahaelaila7/FVSjl; once: bin/fvsjl variants SN
 uv run python -m pipeline.run library <run_dir> --workers 24    # --engine fvssn_fortran for the Forest Service's FVS
 uv run python -m pipeline.run schedule <run_dir>

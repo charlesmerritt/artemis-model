@@ -32,6 +32,7 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
+from pipeline import native
 from pipeline.s3_management import harvest_scheduler as hs
 from pipeline.s3_management.owner_classes import load_ownership_policy, tpo_group_for
 from pipeline.s3_management.regime_assignment import GROW_ONLY_UNIT_CLASSES, assign_prescription
@@ -869,7 +870,7 @@ class SearchBackend(Enum):
 
     ``python`` and ``rust`` give the same plan to the bit. ``rust_fast`` is about twice as fast
     as ``rust`` and rounds differently, so it finds another plan of the same quality. ``auto``
-    is ``rust`` where the kernels are built, else ``python``.
+    is ``rust`` where the kernels are or can be built, else ``python``.
     """
     AUTO = "auto"
     PYTHON = "python"
@@ -881,16 +882,11 @@ class SearchBackend(Enum):
         return self in (SearchBackend.RUST, SearchBackend.RUST_FAST)
 
     def resolve(self) -> SearchBackend:
-        """The backend that will run; `native_search.KernelsUnavailable` if it cannot."""
-        from pipeline.s3_management import native_search
+        """The backend that will run; `native.KernelsUnavailable` if it cannot."""
         if self is SearchBackend.AUTO:
-            if native_search.available():
-                return SearchBackend.RUST
-            log.warning("the Rust kernels are not built, so the slower Python search runs; "
-                        "same plan. Build them: %s", native_search.BUILD)
-            return SearchBackend.PYTHON
+            return SearchBackend.RUST if native.available() else SearchBackend.PYTHON
         if self.is_rust:
-            native_search.load()
+            native.load()
         return self
 
 
