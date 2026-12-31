@@ -18,7 +18,8 @@ summary records the same config and inputs hashes (resume). Its seeds derive fro
 seed and the unit, so rerunning one unit alone reproduces it and leaves the others alone.
 The merge, which ``schedule`` runs itself unless ``--unit`` is given, writes the run's plan,
 deviations, target/plan reconciliation and the cells no plan can reach. It refuses a run with a
-unit still to schedule, or with units scheduled under different configs or inputs.
+unit still to schedule, or with units scheduled under different configs or inputs, and
+warns when the run's files have changed since.
 
 **What is reported.** When ``leto`` was asked for only part of a unit, everything the merge
 writes covers just the counties asked for: the plan, and deviations and unreachable cells per
@@ -98,6 +99,18 @@ def file_hash(path: Path) -> str:
     """Size and mtime: the library is GBs, and a rewrite always changes one of them."""
     st = path.stat()
     return f"{st.st_size}:{st.st_mtime_ns}"
+
+
+def inputs_hash(run_dir: Path, targets_path: Path) -> str:
+    """What a unit was scheduled from: the run's stands, library, cycles and split, and the targets.
+
+    The run's own files count by size and mtime, so a copied or touched file reads as changed.
+    """
+    return hashlib.sha256("|".join(
+        [file_hash(run_dir / n) for n in ("stands.csv", "library.csv", "fvs_cycles.csv.gz")]
+        + [hashlib.sha256(targets_path.read_bytes()).hexdigest(),
+           file_hash(run_dir / fs.OVERRIDES) if (run_dir / fs.OVERRIDES).exists() else ""]
+    ).encode()).hexdigest()[:16]
 
 
 class PssSampler:
@@ -244,12 +257,8 @@ def schedule_survey_units(run_dir: Path, targets_path: Path | None, cfg: dict, r
     log.info("schedule: survey unit %s against %s, %s", ", ".join(chosen), targets_path,
              cfg["target_period"])
     stands = with_owner_groups(stands, run_dir)
-    inputs_hash = hashlib.sha256("|".join(
-        [file_hash(run_dir / n) for n in ("stands.csv", "library.csv", "fvs_cycles.csv.gz")]
-        + [hashlib.sha256(targets_path.read_bytes()).hexdigest(),
-           file_hash(run_dir / fs.OVERRIDES) if (run_dir / fs.OVERRIDES).exists() else ""]
-    ).encode()).hexdigest()[:16]
-    done = [schedule_unit(run_dir, u, stands, targets, cfg, restarts, workers, inputs_hash,
+    inputs = inputs_hash(run_dir, targets_path)
+    done = [schedule_unit(run_dir, u, stands, targets, cfg, restarts, workers, inputs,
                           Path(targets_path)) for u in chosen]
     if units is None:
         merge(run_dir, targets_path)
@@ -269,6 +278,14 @@ def _one(summaries: dict[str, dict], key: str) -> str | None:
     return next(iter(values.values()))
 
 
+def _check_no_leftovers(summaries: dict[str, dict], stands: pd.DataFrame, folder: Path) -> None:
+    """Refuse a unit the run no longer has stands for: rerunning ``schedule`` never redoes it."""
+    present = set(stands["county_fips"])
+    if extra := {u for u, s in summaries.items() if not present & set(s["counties"])}:
+        raise run_area.AreaError(f"survey unit {run_area.listed(extra)} has no stands in this run: "
+                                 f"move its folder out of {folder}")
+
+
 def _check_mergeable(summaries: dict[str, dict], needed: set[str], folder: Path) -> None:
     """Refuse units that do not make up the run: one missing, or scheduled another way."""
     if missing := needed - set(summaries):
@@ -277,18 +294,29 @@ def _check_mergeable(summaries: dict[str, dict], needed: set[str], folder: Path)
             "is not comparable with the run's targets\n  run schedule without --unit; it skips "
             "the units already done")
     for key, what in (("config_hash", "settings"),
-                      ("inputs_hash", "stands, library, cycles or targets")):
+                      ("inputs_hash", "stands, library, cycles or targets; a file copied or "
+                                      "touched between units also counts")):
         units: dict[str | None, list[str]] = {}
         for unit, summary in sorted(summaries.items()):
             units.setdefault(summary.get(key), []).append(unit)
         if len(units) > 1:
             sides = "\n".join(f"  {value}: unit {', '.join(us)}" for value, us in units.items())
-            extra = set(summaries) - needed
-            fix = (f"unit {run_area.listed(extra)} has no stands in this run: move its folder out "
-                   f"of {folder}" if extra else "rerun schedule without --unit; it redoes the "
-                   "units that differ from the settings and inputs it is given")
-            raise run_area.AreaError(f"the survey units were scheduled with different {key} "
-                                     f"({what}):\n{sides}\n  {fix}")
+            raise run_area.AreaError(
+                f"the survey units were scheduled with different {key} ({what}):\n{sides}\n"
+                "  rerun schedule without --unit; it redoes the units that differ from the "
+                "settings and inputs it is given")
+
+
+def _warn_if_inputs_changed(summaries: dict[str, dict], run_dir: Path) -> None:
+    """Say when the run's files are not the ones its units were scheduled from.
+
+    A warning, not a refusal: copying a finished run changes its files' mtimes and nothing else.
+    """
+    recorded = next(iter(summaries.values()))
+    targets = Path(recorded.get("targets") or "")
+    if targets.is_file() and recorded.get("inputs_hash") != inputs_hash(run_dir, targets):
+        log.warning("schedule: the stands, library, cycles or targets changed after the units were "
+                    "scheduled; unless the run was only copied, rerun schedule without --unit")
 
 
 def merge(run_dir: Path, targets_path: Path | None = None) -> dict:
@@ -305,8 +333,9 @@ def merge(run_dir: Path, targets_path: Path | None = None) -> dict:
                  if (d / "summary.json").exists()}
     if not summaries:
         raise run_area.AreaError(f"no survey unit is scheduled in {run_dir}: run schedule first")
-    period = tn.Period(_one(summaries, "target_period"))
     stands = read_stands(run_dir)
+    _check_no_leftovers(summaries, stands, folder)
+    period = tn.Period(_one(summaries, "target_period"))
     held = run_area.run_counties(run_dir, stands)
     if targets_path is None:
         recorded = _one(summaries, "targets")
@@ -315,6 +344,7 @@ def merge(run_dir: Path, targets_path: Path | None = None) -> dict:
     t = targets[targets["period"] == period.value]
     unit_of = run_area.survey_units(t)
     _check_mergeable(summaries, set(assign_units(stands, t)), folder)
+    _warn_if_inputs_changed(summaries, run_dir)
     units_expected = sorted({unit_of[f] for f in held if f in unit_of} | set(summaries))
     whole_state = set(units_expected) == set(unit_of.values())
     t = t[t["unitcd"].isin(units_expected) | (t["level"] == tn.Level.STATE.value)]
@@ -398,7 +428,7 @@ def merge(run_dir: Path, targets_path: Path | None = None) -> dict:
     summary = {
         "partition": Partition.SURVEY_UNIT.value, "target_period": period.value,
         "units_expected": units_expected, "units_scheduled": sorted(summaries),
-        "units_missing": sorted(set(units_expected) - set(summaries)),
+        "units_without_stands": sorted(set(units_expected) - set(summaries)),
         "counties_run": len(planned), "counties_reported": sorted(planned & report if part else planned),
         "stands": int(len(plan)), "acres": float(plan["acres"].sum()),
         "harvest_cuft_50yr": float(plan[cyc_cols].sum().sum()),
