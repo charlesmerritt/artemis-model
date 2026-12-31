@@ -47,6 +47,10 @@ h3 { font-size: 15px; margin: 20px 0 4px; } p { color: var(--muted); margin: 4px
 th, td { border: 1px solid var(--rule); padding: 3px 6px; text-align: right; white-space: nowrap; }
 th { background: var(--bg); position: sticky; top: 0; }
 .figures { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; }
+td.pass { color: #0a7a3d; } td.warn { color: #a85b00; font-weight: 600; }
+td.fail { color: #c22a29; font-weight: 600; } td.not_checked, td.info { color: var(--muted); }
+@media (prefers-color-scheme: dark) { td.pass { color: #5fd08f; } td.warn { color: #f0b04a; }
+  td.fail { color: #ff8a87; } }
 figure { margin: 0; } img { width: 100%; height: auto; border: 1px solid var(--rule); background: #fcfcfb; }
 figcaption { font-size: 12px; color: var(--muted); }
 details { margin: 8px 0; } summary { cursor: pointer; font-weight: 600; }
@@ -80,10 +84,16 @@ def _ordered(paths: list[Path], notes: dict[str, str]) -> list[Path]:
     return sorted(paths, key=lambda p: (known.index(p.name) if p.name in known else len(known), p.name))
 
 
+def _cell(column: str, value: str) -> str:
+    """A table cell; a ``status`` (`pipeline.qa_checks.Status`) takes its verdict's colour."""
+    text = html.escape(value)
+    return f'<td class="{text}">{text}</td>' if column == "status" else f"<td>{text}</td>"
+
+
 def _table_html(path: Path) -> str:
     frame = pd.read_csv(path, dtype=str, keep_default_na=False)
     head = frame.head(MAX_HTML_ROWS)
-    rows = "".join("<tr>" + "".join(f"<td>{html.escape(v)}</td>" for v in row) + "</tr>"
+    rows = "".join("<tr>" + "".join(_cell(c, v) for c, v in zip(frame.columns, row)) + "</tr>"
                    for row in head.itertuples(index=False))
     columns = "".join(f"<th>{html.escape(c)}</th>" for c in frame.columns)
     more = (f"<p>first {MAX_HTML_ROWS} of {len(frame)} rows: open the CSV for all</p>"

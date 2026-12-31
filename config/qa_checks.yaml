@@ -1,0 +1,40 @@
+# Limits for the QA suite's checks (pipeline/qa_suite.py). Each check's measured value is graded
+# here: past `warn_*` a person should look at it, past `fail_*` the result should not be used
+# until it is explained. A check with no entry has nothing to grade it by and stops the suite.
+#
+# PROPOSED, NOT DECIDED: these are starting values. The reason beside each is what it rests on.
+
+leto:
+  acre_drift: {fail_above: 0.1}              # leto_stage.MAX_DRIFT_ACRES, the stage's own stop
+  deleted_speckle_pct: {warn_above: 1.0}     # FL5 deletes 0.83% of its forest acres (#173)
+  donor_plots_missing: {warn_above: 0}       # FL5 and Liberty have none
+  representative_share: {warn_below: 0.5}   # half the cells are another plot's
+  repeated_unit_ids: {fail_above: 0}
+  stands_without_age: {fail_above: 0}
+  young_plot_id_mismatches: {fail_above: 0}  # ADR 0003: young plots carry new IDs, others never do
+
+library:
+  stands_without_options: {fail_above: 0}
+  grow_only_cutting_options: {fail_above: 0}
+  failed_run_pct: {warn_above: 0.05, fail_above: 1.0}   # FL5 and Liberty: 0.006%, FVS's own fault
+  runs_unaccounted: {fail_above: 0}          # neither cycles nor a recorded failure
+
+schedule:
+  stands_not_planned: {fail_above: 0}
+  survey_units_without_a_plan: {warn_above: 0}
+  horizon_deviation_pct: {warn_above: 2.0, fail_above: 5.0}
+  owner_group_cycle_deviation_pct: {warn_above: 5.0, fail_above: 20.0}
+  county_horizon_deviation_pct: {warn_above: 5.0, fail_above: 20.0}
+  unreachable_targets: {warn_above: 0}
+
+outputs:
+  plan_mismatch_pct: {fail_above: 0.0001}    # outputs_stage.TOLERANCE, the stage's own stop
+  acres_off_the_maps_pct: {warn_above: 1.0}
+  # The rest set the plan beside FIA. FVS merchantable volume is not FIA growing stock, so the
+  # volume limits are wide: they catch a wrong model, not a different definition.
+  forest_area_vs_fia_pct: {warn_above: 5.0, fail_above: 15.0}
+  growing_stock_to_fia: {warn_below: 0.8, warn_above: 1.25, fail_below: 0.5, fail_above: 2.0}
+  growth_to_fia: {warn_below: 0.75, warn_above: 1.25, fail_below: 0.5, fail_above: 1.5}
+  harvest_to_fia_growth: {warn_above: 1.0, fail_above: 1.5}   # above 1 cuts more than grows
+  # Not an error: which land is open to cutting is the timberland rule's decision (ADR 0006).
+  harvest_where_fia_has_none_pct: {report_only: true}

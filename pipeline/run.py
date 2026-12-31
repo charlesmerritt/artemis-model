@@ -13,6 +13,7 @@ The ARTEMIS runner: a run directory's stands, through the trajectory library, to
                                                      [--figures canonical|none]
                                                      [--figure-years Y ...]
     uv run python -m pipeline.run fia-evalid --state FIPS [--eval-grp GRP] [--out <csv>]
+    uv run python -m pipeline.run qa       <run_dir> [--stage STAGE ...] [--out DIR] [--strict]
 
 A run directory holds one landscape. Upstream stages write its inputs:
 
@@ -38,6 +39,9 @@ units layer: the per-unit, per-cycle trajectory table, an activity and a vegetat
 timestep, and the ``qa/outputs/`` report, each part behind its own flag. ``fia-evalid``
 (`pipeline.fia_evalid`) fetches a state's FIA EVALID estimates into the committed table the
 ``outputs`` stage compares the plan with; it is the only step that needs the network.
+
+``qa`` (`pipeline.qa_suite`) grades every stage of a run and writes ``qa/index.html``.
+``library``, ``schedule``, ``schedule-merge`` and ``outputs`` check themselves when they end.
 """
 
 from __future__ import annotations
@@ -217,6 +221,17 @@ def _layout_argument(parser: argparse.ArgumentParser, *flags: str) -> None:
                              "per management unit (leto)")
 
 
+def checked_stage(args: argparse.Namespace):
+    """The QA suite's stage that ``args``'s command finished; ``None`` when it finished none.
+    Scheduling by survey unit ends with ``schedule-merge``, which writes the plan."""
+    from pipeline.qa_suite import Stage
+
+    if args.stage == "schedule" and args.partition is Partition.SURVEY_UNIT:
+        return None
+    return {"library": Stage.LIBRARY, "schedule": Stage.SCHEDULE,
+            "schedule-merge": Stage.SCHEDULE, "outputs": Stage.OUTPUTS}.get(args.stage)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="artemis", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -299,8 +314,15 @@ def main(argv: list[str] | None = None) -> None:
     fia.add_argument("--out", type=Path, default=None,
                      help="default: config/fia_evalid_<state>.csv")
 
+    from pipeline import qa_suite
+    qa = stages.add_parser("qa", help="check every stage of a run and write qa/index.html")
+    qa_suite.add_arguments(qa)
+
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if args.stage == "qa":
+        qa_suite.run_command(args)
+        return
     if args.stage == "leto":
         run_leto_stage(args)
     elif args.stage == "library":
@@ -332,6 +354,9 @@ def main(argv: list[str] | None = None) -> None:
                                  args.restarts, args.workers, args.unit)
     else:
         schedule(args.run_dir, args.restarts, args.workers, args.cooling, args.cost_form)
+    ended = checked_stage(args)
+    if ended is not None:
+        qa_suite.after_stage(args.run_dir, ended)
 
 
 if __name__ == "__main__":

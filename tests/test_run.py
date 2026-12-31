@@ -1,5 +1,6 @@
 """The ARTEMIS runner: a run directory's stands, through the library, to a scheduled plan."""
 
+import argparse
 import json
 import sqlite3
 import stat
@@ -123,3 +124,38 @@ def test_the_schedule_stage_writes_the_best_plan_and_its_summary(tmp_path):
 def test_the_inventory_layout_picks_the_keyfile_tables():
     assert run.InventoryLayout.PLOT.tables is tl.PLOT_TABLES
     assert run.InventoryLayout.LETO.tables is tl.LETO_TABLES
+
+
+# ── the QA suite, from the runner ───────────────────────────────────────────────────────
+
+
+def test_a_library_that_ends_checks_itself(tmp_path):
+    _stands().to_csv(tmp_path / run.STANDS, index=False)
+    _write_plot_inventory(tmp_path, diameter=6.0)
+
+    run.main(["library", str(tmp_path), "--workers", "1", "--fvs-bin", str(_failing_fvs(tmp_path))])
+
+    checks = pd.read_csv(tmp_path / "qa" / "library" / "checks.csv").set_index("check")
+    assert checks.loc["stands_without_options", "status"] == "pass"
+    assert not (tmp_path / "qa" / "schedule").exists()
+
+
+def test_the_qa_command_checks_every_stage(tmp_path):
+    _write_scheduled_run_dir(tmp_path)
+
+    run.main(["qa", str(tmp_path)])
+
+    checks = pd.read_csv(tmp_path / "qa" / "checks.csv").set_index("check")
+    assert set(checks["stage"]) == {"leto", "library", "schedule", "outputs"}
+    assert checks.loc["grow_only_cutting_options", "status"] == "pass"
+    assert checks.loc["growth_to_fia", "status"] == "not_checked"
+
+
+@pytest.mark.parametrize("command, stage", [
+    (["schedule", "d"], "schedule"), (["schedule-merge", "d"], "schedule"),
+    (["schedule", "d", "--partition", "survey_unit"], None), (["fia-evalid"], None)])
+def test_a_command_is_checked_as_the_stage_it_finished(command, stage):
+    args = argparse.Namespace(stage=command[0], partition=run.Partition(
+        "survey_unit" if "survey_unit" in command else "none"))
+
+    assert run.checked_stage(args) == stage

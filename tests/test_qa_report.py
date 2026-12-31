@@ -73,3 +73,11 @@ def test_linked_pages_are_listed_first_under_their_heading(tmp_path):
     assert html.index("<h2>Viewers</h2>") < html.index('href="units/12001.html"') < html.index('href="t.csv"')
     assert ">12001 Alpha</a>" in html
     assert 'href="units/a&amp;b.html"' in html and "&lt;b&gt;" in html
+
+
+def test_a_status_column_carries_its_verdict_as_a_colour_and_as_text(tmp_path):
+    pd.DataFrame({"check": ["a"], "status": ["fail"]}).to_csv(tmp_path / "checks.csv", index=False)
+
+    html = qa_report.write_index(tmp_path, "QA").read_text()
+
+    assert '<td class="fail">fail</td>' in html and "<td>a</td>" in html
