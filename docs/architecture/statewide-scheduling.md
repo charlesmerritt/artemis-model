@@ -325,7 +325,8 @@ Requirements:
 
 ### 6.3 Merge
 
-`schedule/merge` runs after the last county and writes:
+`schedule/merge` runs after the last county. It refuses a run with a survey unit still to
+schedule, or with units scheduled under different configs or inputs (#213). It writes:
 
 - `plan.csv.gz`: the concatenated county plans. `trajectory_id` is unchanged, so the
   outputs stage needs no change.

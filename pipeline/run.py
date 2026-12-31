@@ -46,7 +46,8 @@ only the counties asked for. ``schedule`` finds the targets for the run's counti
 unit. It selects one trajectory per stand against them by simulated annealing
 (`pipeline.s3_management.annealer`), one survey unit at a time, best of ``--restarts``, and
 merges the units into ``plan.csv.gz`` (`pipeline.schedule_partition`). ``--unit`` schedules
-some units and leaves the merge to ``schedule-merge``.
+some units and leaves the merge to ``schedule-merge``, which refuses a run with units missing
+or scheduled under different configs or inputs.
 
 ``outputs`` (`pipeline.outputs_stage`) joins the plan to its FVS cycles and the
 units layer: the per-unit, per-cycle trajectory table, an activity and a vegetation COG per
