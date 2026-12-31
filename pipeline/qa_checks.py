@@ -134,7 +134,8 @@ def read_checks(path: Path) -> list[Check]:
     """A ``checks.csv`` back. The young-plot step's (``check``, ``passed``) reads as pass or fail."""
     frame = pd.read_csv(path, dtype={"note": str, "limits": str})
     if "passed" in frame:
-        return [Check(path.parent.name, r.check, Status.PASS if r.passed else Status.FAIL)
+        return [Check(path.parent.name, r.check,
+                      Status.PASS if str(r.passed) == "True" else Status.FAIL)
                 for r in frame.itertuples()]
     frame = frame.fillna({"note": "", "limits": ""})
     return [Check(r.stage, r.check, Status(r.status), float(r.value), r.limits, r.note)

@@ -401,6 +401,21 @@ def test_main_outputs_runs_the_stage(run_dir):
     assert record["cycles"] == list(range(N_CYCLES + 1)) and record["rasters"] == "none"
 
 
+def test_the_stage_checks_what_it_wrote_against_the_plan(run_dir):
+    plan = _plan()
+    plan["total_removed_cuft"] = plan[[f"cuft_cycle_{c}" for c in range(1, N_CYCLES + 1)]].sum(axis=1)
+    plan["ending_standing_cuft"] = 1100.0 * plan["acres"]
+    plan["county_fips"] = "12003"
+    plan.to_csv(run_dir / run.PLAN, index=False)
+
+    run.main(["outputs", str(run_dir)])
+
+    checks = pd.read_csv(run_dir / os_.QA_DIR / "checks.csv").set_index("check")
+    assert checks.loc[["plan_mismatch_pct", "acres_off_the_maps_pct"], "status"].tolist() == ["pass"] * 2
+    assert checks.loc["growth_to_fia", "note"].startswith("the run covers part of a state")
+    assert "plan_mismatch_pct" in (run_dir / "qa" / "index.html").read_text()
+
+
 def test_a_full_removal_inside_a_diameter_window_is_a_thinning():
     text = _keyfile("2", [tl.Entry(ThinDBH(2032, 1.0, min_dbh=0.0, max_dbh=8.0)),
                           tl.Entry(ThinDBH(2042, 1.0, species=131))])

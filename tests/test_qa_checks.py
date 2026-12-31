@@ -48,10 +48,10 @@ def test_checks_survive_the_csv(tmp_path):
     assert math.isnan(back[1].value)
 
 
-def test_the_young_plot_steps_own_checks_read_as_pass_or_fail(tmp_path):
+def test_the_young_plot_steps_own_checks_read_as_pass_or_fail_and_a_blank_is_no_pass(tmp_path):
     folder = tmp_path / "young_plots"
     folder.mkdir()
-    pd.DataFrame({"check": ["ids_join", "counts_match"], "passed": [True, False]}).to_csv(
+    pd.DataFrame({"check": ["ids_join", "counts_match"], "passed": [True, None]}).to_csv(
         folder / qc.CHECKS, index=False)
 
     back = qc.read_checks(folder / qc.CHECKS)

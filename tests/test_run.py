@@ -1,6 +1,5 @@
 """The ARTEMIS runner: a run directory's stands, through the library, to a scheduled plan."""
 
-import argparse
 import json
 import sqlite3
 import stat
@@ -136,7 +135,8 @@ def test_a_library_that_ends_checks_itself(tmp_path):
     run.main(["library", str(tmp_path), "--workers", "1", "--fvs-bin", str(_failing_fvs(tmp_path))])
 
     checks = pd.read_csv(tmp_path / "qa" / "library" / "checks.csv").set_index("check")
-    assert checks.loc["stands_without_options", "status"] == "pass"
+    assert checks.loc["failed_run_pct", ["status", "value"]].tolist() == ["fail", 100.0]
+    assert checks.loc["grow_only_cutting_options", "status"] == "pass"
     assert not (tmp_path / "qa" / "schedule").exists()
 
 
@@ -151,11 +151,45 @@ def test_the_qa_command_checks_every_stage(tmp_path):
     assert checks.loc["growth_to_fia", "status"] == "not_checked"
 
 
-@pytest.mark.parametrize("command, stage", [
-    (["schedule", "d"], "schedule"), (["schedule-merge", "d"], "schedule"),
-    (["schedule", "d", "--partition", "survey_unit"], None), (["fia-evalid"], None)])
-def test_a_command_is_checked_as_the_stage_it_finished(command, stage):
-    args = argparse.Namespace(stage=command[0], partition=run.Partition(
-        "survey_unit" if "survey_unit" in command else "none"))
+def test_a_schedule_that_writes_a_plan_checks_itself_and_drops_the_old_outputs_checks(
+        tmp_path, monkeypatch):
+    _write_scheduled_run_dir(tmp_path)
+    old = tmp_path / "qa" / "outputs" / "checks.csv"
+    old.parent.mkdir(parents=True)
+    old.write_text("check,passed\nold,True\n")
+    monkeypatch.setattr(run, "schedule", lambda run_dir, *_a, **_k: pd.DataFrame(
+        {"stand_id": ["a", "b"]}).to_csv(run_dir / run.PLAN, index=False))
 
-    assert run.checked_stage(args) == stage
+    run.main(["schedule", str(tmp_path)])
+
+    checks = pd.read_csv(tmp_path / "qa" / "schedule" / "checks.csv").set_index("check")
+    assert checks.loc["stands_not_planned", ["status", "note"]].tolist() == ["fail", "r"]
+    assert not old.exists()
+
+
+def test_a_schedule_that_leaves_the_plan_alone_leaves_its_checks_alone(tmp_path, monkeypatch):
+    _write_scheduled_run_dir(tmp_path)
+    monkeypatch.setattr(run, "schedule", lambda *_a, **_k: None)
+
+    run.main(["schedule", str(tmp_path)])
+
+    assert not (tmp_path / "qa").exists()
+
+
+def test_a_suite_that_breaks_does_not_break_the_stage(tmp_path, monkeypatch):
+    from pipeline import qa_suite
+    _write_scheduled_run_dir(tmp_path)
+    monkeypatch.setattr(run, "build_library", lambda *_a, **_k: None)
+    monkeypatch.setattr(qa_suite, "write", lambda *_a, **_k: 1 / 0)
+
+    run.main(["library", str(tmp_path)])
+
+
+def test_leto_checks_itself_when_it_ends(tmp_path, monkeypatch):
+    _write_scheduled_run_dir(tmp_path)
+    monkeypatch.setattr(run, "run_leto_stage", lambda args: None)
+
+    run.main(["leto", str(tmp_path), "--repair", str(tmp_path)])
+
+    checks = pd.read_csv(tmp_path / "qa" / "leto" / "checks.csv").set_index("check")
+    assert checks.loc["repeated_unit_ids", "status"] == "pass"

@@ -41,7 +41,7 @@ timestep, and the ``qa/outputs/`` report, each part behind its own flag. ``fia-e
 ``outputs`` stage compares the plan with; it is the only step that needs the network.
 
 ``qa`` (`pipeline.qa_suite`) grades every stage of a run and writes ``qa/index.html``.
-``library``, ``schedule``, ``schedule-merge`` and ``outputs`` check themselves when they end.
+Each stage checks itself when it ends.
 """
 
 from __future__ import annotations
@@ -221,15 +221,20 @@ def _layout_argument(parser: argparse.ArgumentParser, *flags: str) -> None:
                              "per management unit (leto)")
 
 
-def checked_stage(args: argparse.Namespace):
+def _plan_stamp(run_dir: Path) -> int | None:
+    path = run_dir / PLAN
+    return path.stat().st_mtime_ns if path.exists() else None
+
+
+def finished_stage(args: argparse.Namespace, plan_before: int | None):
     """The QA suite's stage that ``args``'s command finished; ``None`` when it finished none.
-    Scheduling by survey unit ends with ``schedule-merge``, which writes the plan."""
+    ``schedule`` ends when the plan is written: by survey unit, that can be ``schedule-merge``."""
     from pipeline.qa_suite import Stage
 
-    if args.stage == "schedule" and args.partition is Partition.SURVEY_UNIT:
-        return None
-    return {"library": Stage.LIBRARY, "schedule": Stage.SCHEDULE,
-            "schedule-merge": Stage.SCHEDULE, "outputs": Stage.OUTPUTS}.get(args.stage)
+    if args.stage in ("schedule", "schedule-merge"):
+        return Stage.SCHEDULE if _plan_stamp(args.run_dir) != plan_before else None
+    return {"leto": Stage.LETO, "library": Stage.LIBRARY,
+            "outputs": Stage.OUTPUTS}.get(args.stage)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -323,6 +328,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.stage == "qa":
         qa_suite.run_command(args)
         return
+    plan_before = _plan_stamp(args.run_dir) if "run_dir" in args else None
     if args.stage == "leto":
         run_leto_stage(args)
     elif args.stage == "library":
@@ -354,7 +360,7 @@ def main(argv: list[str] | None = None) -> None:
                                  args.restarts, args.workers, args.unit)
     else:
         schedule(args.run_dir, args.restarts, args.workers, args.cooling, args.cost_form)
-    ended = checked_stage(args)
+    ended = finished_stage(args, plan_before)
     if ended is not None:
         qa_suite.after_stage(args.run_dir, ended)
 

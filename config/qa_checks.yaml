@@ -25,6 +25,8 @@ schedule:
   horizon_deviation_pct: {warn_above: 2.0, fail_above: 5.0}
   owner_group_cycle_deviation_pct: {warn_above: 5.0, fail_above: 20.0}
   county_horizon_deviation_pct: {warn_above: 5.0, fail_above: 20.0}
+  survey_unit_horizon_deviation_pct: {warn_above: 5.0, fail_above: 20.0}
+  harvest_without_target_pct: {warn_above: 1.0, fail_above: 5.0}
   unreachable_targets: {warn_above: 0}
 
 outputs:
