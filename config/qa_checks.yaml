@@ -22,6 +22,7 @@ library:
 schedule:
   stands_not_planned: {fail_above: 0}
   survey_units_without_a_plan: {warn_above: 0}
+  deviation_file_mismatch_pct: {warn_above: 0.01, fail_above: 1.0}
   horizon_deviation_pct: {warn_above: 2.0, fail_above: 5.0}
   owner_group_cycle_deviation_pct: {warn_above: 5.0, fail_above: 20.0}
   county_horizon_deviation_pct: {warn_above: 5.0, fail_above: 20.0}

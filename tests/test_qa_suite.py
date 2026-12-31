@@ -78,12 +78,15 @@ def _trajectories():
                          for u, v in UNITS.items() for c in range(CYCLES + 1)])
 
 
+SHARE = {"county": 10.0, "state_owner_group": 20.0, "survey_unit_owner_group": 10.0}
+
+
 def _write_deviation(d, volumes):
-    """Ten cycles on target, but for ``volumes``: ``{(level, key, cycle): volume}``."""
+    """Ten cycles on target, but for ``volumes``: ``{(level, key, cycle): volume}``. A cycle cuts 20."""
     rows = [{"level": level, "county_fips": key if level == "county" else None,
              "owner_group": None if level == "county" else "Private",
              "survey_unit": key if level == "survey_unit_owner_group" else None, "cycle": c,
-             "target_cuft": 100.0, "volume_cuft": volumes.get((level, key, c), 100.0)}
+             "target_cuft": SHARE[level], "volume_cuft": volumes.get((level, key, c), SHARE[level])}
             for level, key in (("county", "12001"), ("county", "12003"),
                                ("state_owner_group", "Private"), ("survey_unit_owner_group", "1"),
                                ("survey_unit_owner_group", "2"))
@@ -114,7 +117,7 @@ def _write_fia(folder, by_attribute, state_scale=1.0):
 
 def _edit(path, change):
     frame = pd.read_csv(path, dtype={"unit_id": str, "stand_id": str, "PLT_CN": str,
-                                     "county_fips": str, "scope": str})
+                                     "county_fips": str, "scope": str, "survey_unit": str})
     change(frame)
     frame.to_csv(path, index=False)
 
@@ -206,6 +209,68 @@ def test_tables_read_in_pieces_count_every_piece(run_dir, monkeypatch):
     assert {c.status for c in qs.write(run_dir)} == {Status.PASS, Status.INFO}
 
 
+@pytest.mark.parametrize("name", [s.value for s in qs.Stage])
+def test_a_report_never_lands_on_a_run_named_like_a_stage(run_dir, name):
+    run = run_dir.rename(run_dir.with_name(name))
+    before = {p: p.read_bytes() for p in run.rglob("*") if p.is_file()}
+
+    with pytest.raises(ValueError, match="already holds files"):
+        qs.write(run, run.parent)
+
+    assert {p: p.read_bytes() for p in run.rglob("*") if p.is_file()} == before
+
+
+def test_a_link_from_a_report_folder_into_the_run_is_refused(run_dir, tmp_path):
+    qs.write(run_dir, tmp_path / "out")
+    shutil.rmtree(tmp_path / "out" / "schedule")
+    (tmp_path / "out" / "schedule").symlink_to(run_dir)
+
+    with pytest.raises(ValueError, match="holds a link"):
+        qs.write(run_dir, tmp_path / "out")
+    assert (run_dir / qs.DEVIATION).exists()
+
+
+def test_a_report_elsewhere_still_shows_the_young_plot_checks(run_dir, tmp_path):
+    (run_dir / "qa" / "young_plots").mkdir()
+    pd.DataFrame({"check": ["ids_join"], "passed": [False]}).to_csv(
+        run_dir / "qa" / "young_plots" / CHECKS, index=False)
+
+    checks = qs.write(run_dir, tmp_path / "out")
+
+    assert [c.check for c in checks if c.status is Status.FAIL] == ["ids_join"]
+
+
+def test_a_suite_that_breaks_leaves_no_old_verdict_behind(run_dir, monkeypatch):
+    qs.write(run_dir)
+    monkeypatch.setattr(qs, "load_limits", lambda: 1 / 0)
+
+    qs.after_stage(run_dir, qs.Stage.LIBRARY)
+
+    left = {str(p.relative_to(run_dir / "qa")) for p in (run_dir / "qa").rglob(CHECKS)}
+    assert left == {f"leto/{CHECKS}"}
+    assert not list((run_dir / "qa").rglob("index.html"))
+
+
+def test_a_shortened_checks_file_is_not_a_full_set(run_dir):
+    qs.write(run_dir)
+    _edit(run_dir / "qa" / "leto" / CHECKS, lambda f: f.drop(index=range(1, len(f)), inplace=True))
+
+    checks = qs.write(run_dir, stages=[qs.Stage.OUTPUTS])
+
+    leto = [c.status for c in checks if c.stage == "leto"]
+    assert leto.count(Status.PASS) == 1 and set(leto) == {Status.PASS, Status.NOT_CHECKED}
+    assert len(leto) == sum(s.stage is qs.Stage.LETO for s in qs.SPECS)
+
+
+def test_a_table_that_is_gone_leaves_the_stages_report(run_dir):
+    qs.write(run_dir)
+    (run_dir / qs.UNREACHABLE).unlink()
+
+    qs.write(run_dir)
+
+    assert not (run_dir / "qa" / "schedule" / qs.UNREACHABLE).exists()
+
+
 @pytest.mark.parametrize("inside", ["", "outputs", "qa/schedule"])
 def test_reports_are_refused_inside_the_run_folder(run_dir, inside):
     before = {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()}
@@ -259,6 +324,7 @@ def test_damaged_files_cost_their_own_check_and_not_the_page(run_dir):
     checks = qs.write(run_dir)
 
     assert [(c.stage, c.check) for c in checks if c.status is Status.FAIL] == [("young_plots", CHECKS)]
+    assert (run_dir / "qa" / "schedule" / CHECKS).exists()
     assert {c.stage for c in checks} == {"young_plots", *(s.value for s in qs.Stage)}
 
 
@@ -349,7 +415,38 @@ def test_a_drift_over_the_stages_own_stop_fails_and_a_blank_one_is_not_skipped(r
 
     _edit(run_dir / qs.ACCOUNTING, lambda f: f.__setitem__("drift_acres", [0.0, None]))
     found = _check(run_dir, "acre_drift")
-    assert found.status is Status.FAIL and "12003" in found.note
+    assert found.status is Status.FAIL and "1 of 2 drift_acres" in found.note
+
+
+@pytest.mark.parametrize("name, file, column", [
+    ("deleted_speckle_pct", qs.ACCOUNTING, "deleted_speckle_acres"),
+    ("young_plot_id_mismatches", qs.STANDS, "origin"),
+    ("grow_only_cutting_options", qs.STANDS, "unit_class"),
+    ("grow_only_cutting_options", qs.LIBRARY, "base_prescription"),
+    ("failed_run_pct", qs.LIBRARY, "run_hash"),
+    ("county_horizon_deviation_pct", qs.DEVIATION, "volume_cuft"),
+    ("owner_group_cycle_deviation_pct", qs.DEVIATION, "target_cuft"),
+    ("county_horizon_deviation_pct", qs.DEVIATION, "county_fips"),
+    ("plan_mismatch_pct", qs.PLAN, "total_removed_cuft"),
+    ("plan_mismatch_pct", qs.PLAN, "cuft_cycle_1"),
+    ("plan_mismatch_pct", qs.TRAJECTORIES, "removed_cuft")])
+def test_one_blank_value_is_never_skipped(run_dir, name, file, column):
+    def blank(frame):
+        row = 1 if file == qs.TRAJECTORIES else 0            # its row 0 is the inventory year
+        frame[column] = frame[column].astype(object).where(frame.index != row, None)
+    _edit(run_dir / file, blank)
+
+    found = _check(run_dir, name)
+
+    assert found.status is Status.FAIL and "blank" in found.note
+
+
+def test_a_value_that_is_no_number_fails_its_check_and_not_the_suite(run_dir):
+    _edit(run_dir / qs.DONORS, lambda f: f.__setitem__("plots_missing_from_fia", ["0", "unknown"]))
+
+    checks = qs.write(run_dir)
+
+    assert [c.check for c in checks if c.status is Status.FAIL] == ["donor_plots_missing"]
 
 
 def test_a_repeated_unit_id_is_named(run_dir):
@@ -463,8 +560,23 @@ def test_a_run_that_reports_part_of_a_survey_unit_has_counties_only(run_dir):
     assert _check(run_dir, "owner_group_cycle_deviation_pct").status is Status.NOT_CHECKED
 
 
+def test_a_target_comparison_of_another_plan_or_short_of_land_is_caught(run_dir):
+    _edit(run_dir / qs.DEVIATION, lambda f: f.drop(f.index[f["survey_unit"] == "2"], inplace=True))
+
+    found = _check(run_dir, "deviation_file_mismatch_pct")
+
+    assert (found.status, found.value, found.note) == (Status.FAIL, 50.0, "by survey_unit")
+
+
+def test_a_target_file_without_a_row_is_no_pass(run_dir):
+    _edit(run_dir / qs.DEVIATION, lambda f: f.drop(index=f.index, inplace=True))
+
+    for spec in (s for s in qs.SPECS if qs.DEVIATION in s.needs):
+        assert _check(run_dir, spec.name).status is Status.FAIL, spec.name
+
+
 def test_errors_that_cancel_between_survey_units_are_caught(run_dir):
-    _write_deviation(run_dir, {("survey_unit_owner_group", u, c): v for u, v in (("1", 200.0), ("2", 0.0))
+    _write_deviation(run_dir, {("survey_unit_owner_group", u, c): v for u, v in (("1", 20.0), ("2", 0.0))
                                for c in range(1, CYCLES + 1)})
 
     assert _check(run_dir, "owner_group_cycle_deviation_pct").status is Status.PASS
@@ -473,7 +585,7 @@ def test_errors_that_cancel_between_survey_units_are_caught(run_dir):
 
 
 def test_one_bad_cycle_shows_for_its_owner_group_and_a_county_only_over_the_horizon(run_dir):
-    _write_deviation(run_dir, {("state_owner_group", "Private", 3): 70.0, ("county", "12003", 3): 0.0})
+    _write_deviation(run_dir, {("state_owner_group", "Private", 3): 14.0, ("county", "12003", 3): 0.0})
 
     group = _check(run_dir, "owner_group_cycle_deviation_pct")
     county = _check(run_dir, "county_horizon_deviation_pct")
@@ -522,6 +634,27 @@ def test_two_units_errors_do_not_cancel(run_dir):
     _edit(run_dir / qs.PLAN, lambda f: f.__setitem__("total_removed_cuft", [150.0, 0.0, 50.0]))
 
     assert _check(run_dir, "plan_mismatch_pct").value == pytest.approx(50.0)
+
+
+def test_harvest_moved_between_cycles_does_not_match(run_dir):
+    _edit(run_dir / qs.PLAN, lambda f: f.update({"cuft_cycle_1": f["cuft_cycle_1"] * 0,
+                                                 "cuft_cycle_2": f["cuft_cycle_2"] * 2}))
+
+    found = _check(run_dir, "plan_mismatch_pct")
+
+    assert (found.status, found.value, found.note) == (Status.FAIL, 20.0, "by cycle")
+
+
+def test_trajectories_that_cut_where_the_plan_does_not_never_match(run_dir):
+    _edit(run_dir / qs.PLAN, lambda f: f.update({c: f[c] * 0 for c in f if "cuft_" in c or "_cuft" in c}))
+
+    assert _check(run_dir, "plan_mismatch_pct").status is Status.FAIL
+
+
+def test_a_unit_only_in_the_trajectories_is_named(run_dir):
+    _edit(run_dir / qs.PLAN, lambda f: f.drop(index=1, inplace=True))
+
+    assert "12001-2" in _check(run_dir, "plan_mismatch_pct").note
 
 
 def test_a_planned_unit_without_a_trajectory_is_named(run_dir):

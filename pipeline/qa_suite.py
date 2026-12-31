@@ -65,7 +65,8 @@ NO_MANAGEMENT = "no_management"
 YOUNG_PLOT, FIRST_YOUNG_ID = "young_plot", 1_000_000      # ADR 0003: add_back_ids' first new ID
 CHUNK = 2_000_000                                         # rows of a table read at once
 YOUNG_PLOTS = "young_plots"                               # a stage folder with checks of its own
-CHECKED_RUN = "checked_run.txt"                           # which run a report folder describes
+QUESTIONS = "questions.csv"
+CHECKED_RUN = "checked_run.txt"                           # an --out folder's: the run it describes
 
 
 class Stage(StrEnum):
@@ -144,17 +145,22 @@ class Run:
         """``schedule``'s targets as ``level`` (``county``, ``survey_unit`` or ``owner_group``),
         ``key``, ``cycle``, ``volume_cuft`` and ``target_cuft``, from either shape of the file."""
         frame = self.csv(DEVIATION, dtype={"county_fips": str, "survey_unit": str})
+        if frame.empty:
+            raise ValueError(f"{DEVIATION} holds no targets")
         if "level" in frame:                   # merged survey units
             fips, group, unit = (frame[c] if c in frame else pd.Series("", index=frame.index)
                                  for c in ("county_fips", "owner_group", "survey_unit"))
             key = {"county": fips, "state_owner_group": group,
-                   "survey_unit_owner_group": "unit " + unit.astype(str) + " " + group.astype(str)}
-            frame = pd.concat([frame[frame["level"] == level].assign(key=names)
-                               for level, names in key.items()])
+                   "survey_unit_owner_group": "unit " + unit + " " + group}
+            frame["key"] = pd.Series(None, index=frame.index, dtype=object)
+            for level, names in key.items():
+                frame["key"] = frame["key"].where(frame["level"] != level, names)
             frame["level"] = frame["level"].replace({"state_owner_group": "owner_group",
                                                      "survey_unit_owner_group": "survey_unit"})
         else:                                  # one landscape
             frame = frame.rename(columns={"dimension": "level"})
+        for column in ("key", "volume_cuft", "target_cuft"):
+            _whole(frame[column], f"{column} in {DEVIATION}")
         return frame[["level", "key", "cycle", "volume_cuft", "target_cuft"]]
 
     @cached_property
@@ -174,7 +180,8 @@ class Run:
                              dtype=str, chunksize=CHUNK):
             units |= set(part.loc[part["run_hash"].isin(self.cycle_runs), "unit_id"])
             cutting |= set(part.loc[part["base_prescription"] != NO_MANAGEMENT, "unit_id"])
-            runs |= set(part["run_hash"])
+            runs |= set(_whole(part["run_hash"], f"run_hash in {LIBRARY}"))
+            _whole(part["base_prescription"], f"base_prescription in {LIBRARY}")
         if not runs:
             raise ValueError(f"{LIBRARY} holds no options")
         return LibraryTotals(units, cutting, runs)
@@ -190,13 +197,16 @@ class Run:
     def trajectories(self) -> TrajectoryTotals:
         """One pass over the per-cycle table."""
         horizon = len(plan_review.cycle_columns(self.plan))
-        removed: list[pd.Series] = []
+        units: list[pd.Series] = []
+        cycles: list[pd.Series] = []
 
         def chunks():
             for part in self.csv(TRAJECTORIES, usecols=plan_review.TRAJECTORY_COLUMNS,
                                  dtype={"unit_id": str, "run_hash": str}, chunksize=CHUNK):
                 scored = part[part["cycle"].between(1, horizon)]
-                removed.append(scored.groupby("unit_id")["removed_cuft"].sum())
+                _whole(scored["removed_cuft"], f"removed_cuft in {TRAJECTORIES}")
+                units.append(scored.groupby("unit_id")["removed_cuft"].sum())
+                cycles.append(scored.groupby("cycle")["removed_cuft"].sum())
                 yield part
 
         try:
@@ -204,7 +214,8 @@ class Run:
         except MissingInput:                   # only the comparison with FIA needs counties
             county_of = {}
         start = plan_review.trajectory_summaries(chunks(), county_of)["start"]
-        return TrajectoryTotals(start, pd.concat(removed).groupby(level=0).sum())
+        return TrajectoryTotals(start, *(pd.concat(found).groupby(level=0).sum()
+                                         for found in (units, cycles)))
 
     @cached_property
     def fia(self) -> dict[str, pd.DataFrame]:
@@ -214,8 +225,12 @@ class Run:
         if missing:
             raise MissingInput("no FIA table: run " + ", ".join(
                 f"`main.py fia-evalid --state {s}`" for s in missing))
-        return {s: pd.read_csv(fia_evalid.table_path(s), dtype={"state_fips": str, "county_fips": str})
-                for s in states}
+        tables = {s: pd.read_csv(fia_evalid.table_path(s),
+                                 dtype={"state_fips": str, "county_fips": str}) for s in states}
+        for state, table in tables.items():
+            if not {"county", "state"} <= set(table["geography"]):
+                raise MissingInput(f"state {state}'s FIA table lacks its county or state rows")
+        return tables
 
     @cached_property
     def against_fia(self) -> dict[str, StateComparison]:
@@ -243,7 +258,8 @@ class LibraryTotals:
 @dataclass(frozen=True)
 class TrajectoryTotals:
     start: pd.Series                          # standing volume in the inventory year, by county
-    removed: pd.Series                        # over the horizon, by unit
+    by_unit: pd.Series                        # removed over the horizon
+    by_cycle: pd.Series                       # removed by every unit
 
 
 @dataclass(frozen=True)
@@ -275,6 +291,20 @@ def question(spec: Spec) -> str:
     return " ".join((spec.measure.__doc__ or "").split())
 
 
+def _whole(values: pd.Series, what: str) -> pd.Series:
+    """``values``, or an error naming how many are blank: a sum would skip them in silence.
+
+    >>> _whole(pd.Series([1.0, None]), "acres")
+    Traceback (most recent call last):
+    ...
+    ValueError: 1 of 2 acres are blank
+    """
+    blank = int(values.isna().sum())
+    if blank:
+        raise ValueError(f"{blank} of {len(values)} {what} are blank")
+    return values
+
+
 def _some(values, most: int = 5) -> str:
     """
     >>> _some(["b", "a", "c"], most=2)
@@ -292,9 +322,7 @@ def _some(values, most: int = 5) -> str:
 def acre_drift(run: Run) -> Measured:
     """Largest gap, in acres, between a county's parent stands and its units plus deleted speckle."""
     table = run.csv(ACCOUNTING, dtype={"county_fips": str}).set_index("county_fips")
-    drift = table["drift_acres"].abs()
-    if drift.isna().any():
-        raise ValueError(f"no drift recorded for {_some(drift.index[drift.isna()])}")
+    drift = _whole(table["drift_acres"], f"drift_acres in {ACCOUNTING}").abs()
     return Measured(drift.max(), f"county {drift.idxmax()}, of {len(table)}")
 
 
@@ -302,7 +330,8 @@ def acre_drift(run: Run) -> Measured:
 def deleted_speckle_pct(run: Run) -> Measured:
     """Share of forest acres deleted as speckle that no neighbour could take."""
     table = run.csv(ACCOUNTING)
-    deleted, forest = table["deleted_speckle_acres"].sum(), table["parent_stand_acres"].sum()
+    deleted, forest = (_whole(table[c], f"{c} in {ACCOUNTING}").sum()
+                       for c in ("deleted_speckle_acres", "parent_stand_acres"))
     return Measured(100 * deleted / forest, f"{deleted:,.0f} of {forest:,.0f} ac")
 
 
@@ -339,6 +368,7 @@ def stands_without_age(run: Run) -> Measured:
 def young_plot_id_mismatches(run: Run) -> Measured:
     """Units where a young plot lacks a new ID, or a TreeMap plot has one (ADR 0003)."""
     tm_id, origin = run.stand_columns("tm_id", "origin")
+    _whole(origin, f"origin in {STANDS}")
     new = pd.to_numeric(tm_id) >= FIRST_YOUNG_ID
     wrong = run.stands.loc[(new != (origin == YOUNG_PLOT)) | tm_id.isna(), "unit_id"]
     return Measured(len(wrong), _some(wrong))
@@ -357,7 +387,8 @@ def stands_without_options(run: Run) -> Measured:
 @check(Stage.LIBRARY, STANDS, LIBRARY)
 def grow_only_cutting_options(run: Run) -> Measured:
     """Riparian or non-timberland stands offered a trajectory that cuts."""
-    grow_only = run.stands.loc[run.stands["unit_class"].isin(GROW_ONLY_UNIT_CLASSES), "unit_id"]
+    unit_class = _whole(run.stands["unit_class"], f"unit_class in {STANDS}")
+    grow_only = run.stands.loc[unit_class.isin(GROW_ONLY_UNIT_CLASSES), "unit_id"]
     wrong = set(grow_only) & run.library.cutting
     return Measured(len(wrong), _some(wrong))
 
@@ -413,6 +444,31 @@ def _worst_gap(frame: pd.DataFrame, keys: list[str]) -> Measured:
     return Measured(abs(gap[at]), f"{where}: {gap[at]:+.1f}%")
 
 
+@check(Stage.SCHEDULE, PLAN, DEVIATION)
+def deviation_file_mismatch_pct(run: Run) -> list[Measured]:
+    """Harvest the target comparison leaves out or adds, against the plan's own, cycle by cycle: it
+    has no row for land without a target, and an older plan's file would be graded as this one's."""
+    planned = _planned_by_cycle(run)
+    out = []
+    for level, rows in run.deviation.groupby("level"):
+        if level in ("county", "owner_group", "survey_unit"):
+            out.append(_gap(rows.groupby("cycle")["volume_cuft"].sum(), planned, f"by {level}"))
+    return out
+
+
+def _planned_by_cycle(run: Run) -> pd.Series:
+    columns = plan_review.cycle_columns(run.plan)
+    return pd.Series({int(c.removeprefix(plan_review.CYCLE_PREFIX)):
+                      _whole(run.plan[c], f"{c} in {PLAN}").sum() for c in columns})
+
+
+def _gap(got: pd.Series, planned: pd.Series, note: str) -> Measured:
+    """The sum of the gaps between two series of volumes, as a percent of the planned total."""
+    gap = got.sub(planned, fill_value=0.0).abs().sum()
+    total = planned.abs().sum()
+    return Measured(100 * gap / total if total else (math.inf if gap > 0 else 0.0), note)
+
+
 @check(Stage.SCHEDULE, DEVIATION)
 def horizon_deviation_pct(run: Run) -> Measured:
     """Gap between the whole plan's harvest and its target over the horizon."""
@@ -463,17 +519,17 @@ def unreachable_targets(run: Run) -> Measured:
 
 
 @check(Stage.OUTPUTS, PLAN, STANDS, TRAJECTORIES)
-def plan_mismatch_pct(run: Run) -> Measured:
-    """Removals that differ, unit by unit, between the trajectory table and the plan as it is now."""
-    planned = run.plan.set_index("stand_id")["total_removed_cuft"]
-    got = run.trajectories.removed
-    apart = set(planned.index) ^ set(got.index)
+def plan_mismatch_pct(run: Run) -> list[Measured]:
+    """Removals that differ, by unit or by cycle, between the trajectory table and the plan as it
+    is now."""
+    planned = _whole(run.plan.set_index("stand_id")["total_removed_cuft"],
+                     f"total_removed_cuft in {PLAN}")
+    got = run.trajectories
+    apart = set(planned.index) ^ set(got.by_unit.index)
     if apart:
-        return Measured(math.inf, f"{len(apart)} units are in only one of the two: {_some(apart)}")
-    gap = (got.reindex(planned.index) - planned).abs()
-    total = planned.abs().sum()
-    return Measured(100 * gap.sum() / total if total else 100 * float(gap.sum() > 0),
-                    f"{len(planned):,} units")
+        return [Measured(math.inf, f"{len(apart)} units are in only one of the two: {_some(apart)}")]
+    return [_gap(got.by_unit, planned, f"over {len(planned):,} units"),
+            _gap(got.by_cycle, _planned_by_cycle(run), "by cycle")]
 
 
 @check(Stage.OUTPUTS, COVERAGE_QA)
@@ -561,20 +617,20 @@ def _evaluate(run: Run, spec: Spec, limit: Limits) -> Check:
         return verdict(Status.NOT_CHECKED, note=f"needs {', '.join(missing)}")
     try:
         found = spec.measure(run)
+        graded = [verdict(limit.grade(float(m.value)), float(m.value), m.note)
+                  for m in (found if isinstance(found, list) else [found])]
     except MissingInput as e:
         return verdict(Status.NOT_CHECKED, note=str(e))
     except Exception as e:  # noqa: BLE001 - a check that cannot run is a fail, never a pass
         log.exception("qa: %s %s could not run", spec.stage, spec.name)
         return verdict(Status.NOT_CHECKED if limit.report_only else Status.FAIL,
                        note=f"could not run: {type(e).__name__}: {e}")
-    graded = [verdict(limit.grade(float(m.value)), float(m.value), m.note)
-              for m in (found if isinstance(found, list) else [found])]
     stands = worst(c.status for c in graded)
     return next((c for c in graded if c.status is stands), verdict(stands, note="nothing to measure"))
 
 
 NOTES = {CHECKS: "Every check, with the limits it was graded against (config/qa_checks.yaml).",
-         "questions.csv": "What each check asks.",
+         QUESTIONS: "What each check asks.",
          FAILURES: "FVS runs that failed, and why.",
          DEVIATION: "Harvest against target, by cycle.",
          RECONCILIATION: "State targets, the survey units' targets and the plan, by owner group and cycle.",
@@ -583,14 +639,21 @@ STAGE_TABLES = {Stage.LIBRARY: (FAILURES,),                 # what each new repo
                 Stage.SCHEDULE: (DEVIATION, RECONCILIATION, UNREACHABLE)}
 
 
+def _drop(folder: Path, stage: Stage) -> None:
+    """Remove what the suite wrote to a stage's folder: its checks, and the report it lays out for a
+    stage that has none of its own."""
+    own = (qa_report.INDEX, *STAGE_TABLES[stage]) if stage in STAGE_TABLES else ()
+    for name in (CHECKS, *own):
+        (folder / name).unlink(missing_ok=True)
+
+
 def _write_stage_report(run: Run, stage: Stage, folder: Path, checks: list[Check]) -> None:
     """``library`` and ``schedule`` have no report of their own: their checks and tables, as a page.
     A table that cannot be read costs the page and not the checks."""
-    for name in STAGE_TABLES[stage]:
-        (folder / name).unlink(missing_ok=True)
-        if (run.dir / name).exists():
-            shutil.copyfile(run.dir / name, folder / name)
     try:
+        for name in STAGE_TABLES[stage]:
+            if (run.dir / name).exists():
+                shutil.copyfile(run.dir / name, folder / name)
         qa_report.write_index(folder, f"{stage.value.capitalize()} QA", NOTES,
                               f"{run.dir.name}: {tally(checks)}")
     except (ValueError, OSError):
@@ -598,11 +661,15 @@ def _write_stage_report(run: Run, stage: Stage, folder: Path, checks: list[Check
 
 
 def _read_stage(path: Path) -> list[Check]:
-    """A stage's checks, worst first; a damaged file is a fail."""
+    """A stage's checks, worst first. A damaged file is a fail, and a check it lacks not checked."""
+    name = path.parent.name
     try:
         checks = read_checks(path)
     except Exception as e:  # noqa: BLE001 - whatever is wrong with it, it is not a pass
-        return [Check(path.parent.name, path.name, Status.FAIL, note=f"cannot be read: {e}")]
+        return [Check(name, path.name, Status.FAIL, note=f"cannot be read: {e}")]
+    found = {c.check for c in checks}
+    checks += [Check(name, s.name, Status.NOT_CHECKED, note=f"not in {name}/{CHECKS}")
+               for s in SPECS if s.stage == name and s.name not in found]
     ranks = list(Status)
     return sorted(checks, key=lambda c: -ranks.index(c.status))
 
@@ -616,7 +683,7 @@ def write_page(out: Path, run_name: str) -> list[Check]:
               for c in _read_stage(out / name / CHECKS)]
     write_checks(out, checks)
     pd.DataFrame([{"stage": s.stage.value, "check": s.name, "question": question(s)}
-                  for s in SPECS]).to_csv(out / "questions.csv", index=False)
+                  for s in SPECS]).to_csv(out / QUESTIONS, index=False)
     pages = {f"{name}/{qa_report.INDEX}": name for name in folders
              if (out / name / qa_report.INDEX).exists()}
     verdict = worst([c.status for c in checks] + [Status.NOT_CHECKED] * bool(unchecked))
@@ -628,14 +695,28 @@ def write_page(out: Path, run_name: str) -> list[Check]:
     return checks
 
 
-def _claim(out: Path, run_dir: Path) -> None:
-    """A report folder last used for another run drops that run's checks."""
+def _report_folder(run: Run, out: Path) -> Path:
+    """``out``, once it is safe to write to: new, empty, or a report folder the suite made. Reusing
+    another run's drops that run's checks. The young-plot step's checks are copied in."""
+    mark, name = out / CHECKED_RUN, str(run.dir.resolve())
+    if out.resolve().is_relative_to(run.dir.resolve()):
+        raise ValueError(f"{out} is inside the run folder: use a folder outside it, or leave --out "
+                         f"out for {run.dir / QA}")
+    if out.exists() and not mark.exists() and any(out.iterdir()):
+        raise ValueError(f"{out} already holds files that are not a QA report: use a new folder")
     out.mkdir(parents=True, exist_ok=True)
-    mark, name = out / CHECKED_RUN, str(run_dir.resolve())
+    if any((out / stage.value).is_symlink() for stage in Stage):
+        raise ValueError(f"{out} holds a link where a stage's report goes: use a new folder")
     if mark.exists() and mark.read_text().strip() != name:
         for stage in Stage:
-            (out / stage.value / CHECKS).unlink(missing_ok=True)
+            _drop(out / stage.value, stage)
     mark.write_text(name + "\n")
+    shutil.rmtree(out / YOUNG_PLOTS, ignore_errors=True)
+    young = run.dir / QA / YOUNG_PLOTS / CHECKS
+    if young.exists():
+        (out / YOUNG_PLOTS).mkdir()
+        shutil.copyfile(young, out / YOUNG_PLOTS / CHECKS)
+    return out
 
 
 def write(run_dir: Path, out: Path | None = None, stages: list[Stage] | None = None) -> list[Check]:
@@ -643,14 +724,11 @@ def write(run_dir: Path, out: Path | None = None, stages: list[Stage] | None = N
     run's page over every stage checked so far. The checks on that page."""
     run, limits = Run(run_dir), load_limits()
     own = run.dir / QA
-    out = Path(out) if out else own
-    if out.resolve() != own.resolve() and out.resolve().is_relative_to(run.dir.resolve()):
-        raise ValueError(f"{out} is inside the run folder, whose files the reports could overwrite: "
-                         f"use a folder outside it, or leave --out out for {own}")
-    _claim(out, run.dir)
+    out = own if out is None or Path(out).resolve() == own.resolve() else _report_folder(run, Path(out))
     for stage in stages or list(Stage):
         folder = out / stage.value
         checks = evaluate(run, stage, limits)
+        _drop(folder, stage)
         write_checks(folder, checks)
         if stage in STAGE_TABLES:
             _write_stage_report(run, stage, folder, checks)
@@ -658,11 +736,14 @@ def write(run_dir: Path, out: Path | None = None, stages: list[Stage] | None = N
 
 
 def after_stage(run_dir: Path, stage: Stage) -> None:
-    """Check the stage that just ended. Never raises: a finished stage is not lost to its QA."""
+    """Check the stage that just ended. Never raises: a finished stage is not lost to its QA. The
+    checks of this stage and later ones go first, so none describes what is no longer there."""
     try:
-        later = list(Stage)[list(Stage).index(stage) + 1:]
-        for old in later:
-            (Path(run_dir) / QA / old.value / CHECKS).unlink(missing_ok=True)
+        qa = Path(run_dir) / QA
+        for old in list(Stage)[list(Stage).index(stage):]:
+            _drop(qa / old.value, old)
+        for name in (CHECKS, qa_report.INDEX):
+            (qa / name).unlink(missing_ok=True)
         report(write(run_dir, stages=[stage]), stage)
     except Exception:  # noqa: BLE001 - reported, with the stage's results already on disk
         log.exception("qa: the %s checks could not be written", stage)
