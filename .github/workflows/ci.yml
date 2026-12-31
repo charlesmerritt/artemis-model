@@ -39,6 +39,10 @@ jobs:
       - name: Lint
         run: uv run ruff check .
 
+      # Without the library the Rust search's parity tests skip.
+      - name: Rust kernels
+        run: cargo build --release --locked --manifest-path kernels/Cargo.toml
+
       # tests/ was removed on 2026-09-14 in favour of executable documentation: the rules
       # are checks, the usage examples are doctests, and both run here.
       - name: Conventions

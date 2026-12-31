@@ -1,0 +1,30 @@
+{
+  "runs": 57802,
+  "runs_a": 57799,
+  "runs_b": 57802,
+  "rows": 693588,
+  "Age": {
+    "identical": 1.0,
+    "runs_differing": 0,
+    "max_abs": 0.0,
+    "total_change": 0.0
+  },
+  "BA": {
+    "identical": 0.9496084130636632,
+    "runs_differing": 15285,
+    "max_abs": 16.592208862304688,
+    "total_change": 7.356422766502391e-07
+  },
+  "MCuFt": {
+    "identical": 0.8695897276192783,
+    "runs_differing": 38751,
+    "max_abs": 1653.6469421386719,
+    "total_change": 0.0003265064831485809
+  },
+  "removed_merch_cuft_per_ac": {
+    "identical": 0.9741287334844316,
+    "runs_differing": 14571,
+    "max_abs": 1653.6469421386719,
+    "total_change": 0.0002628915285003419
+  }
+}

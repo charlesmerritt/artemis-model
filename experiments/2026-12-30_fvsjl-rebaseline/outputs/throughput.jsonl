@@ -1,0 +1,5 @@
+{"arm": "fvssn:24", "runs": 1200, "ok": 1200, "startup_s": 3.5, "total_s": 21.5, "runs_per_s": 66.6}
+{"arm": "fvsjl:1x24", "runs": 1200, "ok": 1200, "startup_s": 8.7, "total_s": 20.2, "runs_per_s": 104.2}
+{"arm": "fvsjl:4x6", "runs": 1200, "ok": 1200, "startup_s": 8.7, "total_s": 12.7, "runs_per_s": 303.0}
+{"arm": "fvsjl:5x6", "runs": 1200, "ok": 1200, "startup_s": 9.0, "total_s": 12.8, "runs_per_s": 319.5}
+{"arm": "fvsjl:8x3", "runs": 1200, "ok": 1200, "startup_s": 9.2, "total_s": 13.5, "runs_per_s": 285.6}

@@ -82,6 +82,12 @@ uv run python -m pipeline.s3_management.sliver_merge --help
 uv run python weekly-artifact/2026-08-31/make_fvs_batch.py --workers 4 --allow-excluded-runs 1
 uv run python weekly-artifact/2026-08-31/make_annealed_plan.py
 
+# A whole run, stage by stage (python -m pipeline.run --help), on the fast engines
+cargo build --release --manifest-path kernels/Cargo.toml    # the Rust search; `schedule` uses it if built
+export FVSJL_PROJECT=<FVSjl checkout> JULIA=<julia>         # github.com/bahaelaila7/FVSjl; once: bin/fvsjl variants SN
+uv run python -m pipeline.run library <run_dir> --workers 24    # --engine fvssn_fortran for the Forest Service's FVS
+uv run python -m pipeline.run schedule <run_dir>
+
 # FVS output painted onto TreeMap pixels
 uv run python -m pipeline.s4_fvs.paint_fvs_to_raster
 

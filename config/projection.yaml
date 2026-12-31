@@ -85,6 +85,9 @@ projection:
   output_years: [2022, 2047, 2072]   # Year-0, Year-25, Year-50 headline rasters
 
 fvs:
+  engine: "fvsjl"                    # What `library` grows stands with; `--engine` overrides.
+  # The Julia port; needs FVSJL_PROJECT and JULIA (README.md). Alternative: "fvssn_fortran", the
+  # Forest Service's program. Runs of the two never share a run_hash.
   default_variant: "SN"              # Southern variant for Florida
   # Variant assignment when expanding: keyed by state FIPS in fvs_variants.yaml
   # DISABLED 2026-07-16: carbon output is NOT trustworthy across a 5-year barrier.

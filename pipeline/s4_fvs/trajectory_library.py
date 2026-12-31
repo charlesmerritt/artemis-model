@@ -18,6 +18,7 @@ LETO-stand schedule ran. The sweep's pre-2026-10-08 baseline library stays with 
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import hashlib
@@ -27,6 +28,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from enum import Enum
 from pathlib import Path
@@ -40,6 +42,8 @@ from pipeline.s3_management.regime_assignment import (
     eligible_prescriptions,
     load_regimes_config,
 )
+from pipeline.s4_fvs import fvsjl
+from pipeline.s4_fvs.fvsjl import FvsCannotRun, FvsEngineKind, FvsjlInstall
 from pipeline.s4_fvs.regime_templates import (
     _KEYFILE,
     DEFAULT_INV_YEAR,
@@ -67,6 +71,7 @@ CYCLE_COLUMNS = ["run_hash", "PLT_CN", "cycle", "calendar_year", "Age", "BA", "M
                  "removed_merch_cuft_per_ac"]
 CYCLE_ORDER = ["PLT_CN", "run_hash", "calendar_year"]   # the order one pass wrote rows in
 CHECKPOINT_RUNS = 2000
+REDUCE_RUNS = 200                      # FVSjl runs reduced to cycle rows in one pass
 TRIAL_RUNS = 5                         # this many failures and no success: is it FVS itself?
 
 OFFSETS_0_15 = (0, 5, 10, 15)          # 2026-09-14's grid
@@ -290,13 +295,15 @@ def inventory_fingerprints(con: sqlite3.Connection, tables: FvsTables) -> dict[s
 def enumerate_library(policy: LibraryPolicy, stands: pd.DataFrame, sdi: dict,
                       keyfiles: dict[str, str], *, config: dict | None = None,
                       tables: FvsTables = PLOT_TABLES, entry_cache: dict | None = None,
-                      inventory: dict[str, str] | None = None) -> pd.DataFrame:
+                      inventory: dict[str, str] | None = None,
+                      engine_tag: str = "") -> pd.DataFrame:
     """One row per (stand, option): the label the scheduler sees and the run it reads.
 
     ``stands`` carries ``unit_id``, ``PLT_CN`` (the FVS stand the keyfile reads),
     ``stand_age``, ``unit_class``, ``owner_class`` and ``forest_branch``. Rendered keyfiles are
     added to ``keyfiles`` by hash. ``inventory`` (:func:`inventory_fingerprints`) joins each
-    plot's inventory digest to its runs' hash, so a changed inventory is a new run.
+    plot's inventory digest to its runs' hash, so a changed inventory is a new run, and
+    ``engine_tag`` (`RunPaths.engine_tag`) does the same for the program that grows it.
     """
     config = load_regimes_config() if config is None else config
     entry_cache = {} if entry_cache is None else entry_cache
@@ -324,6 +331,7 @@ def enumerate_library(policy: LibraryPolicy, stands: pd.DataFrame, sdi: dict,
                 continue          # collapsed to no entry: `no_management` already covers it
             text = render(plt, template, shifted, tables=tables)
             ident = text if inventory is None else f"{inventory.get(plt, '')}\n{text}"
+            ident = f"{engine_tag}\n{ident}" if engine_tag else ident
             h = hashlib.sha256(ident.encode()).hexdigest()[:20]
             keyfiles.setdefault(h, text)
             out.append((variant_label(prescription, off), h))
@@ -363,6 +371,8 @@ class RunPaths:
     work: Path
     data_db: Path
     fvs_bin: Path = Path(os.environ.get("FVSSN_BIN", REPO / "fvs/bin/FVSsn"))
+    engine: FvsEngineKind = FvsEngineKind.FVSSN_FORTRAN
+    fvsjl: FvsjlInstall = dataclasses.field(default_factory=FvsjlInstall.from_environment)
 
     @property
     def keyfiles(self) -> Path:
@@ -377,13 +387,24 @@ class RunPaths:
         return self.work / "fvs_failures.csv"
 
     @property
+    def fvsjl_log(self) -> Path:
+        return self.work / "fvsjl.log"
+
+    def check_engine(self) -> None:
+        """Stop before any work when the engine cannot be started."""
+        if self.engine is FvsEngineKind.FVSJL:
+            self.fvsjl.check()
+        else:
+            check_fvs_bin(self.fvs_bin)
+
+    def engine_tag(self) -> str:
+        """What a run's hash carries of its engine: nothing for FVSsn, whose hashes predate it."""
+        return self.fvsjl.version() if self.engine is FvsEngineKind.FVSJL else ""
+
+    @property
     def parts(self) -> Path:
         """Checkpoints of a `run_fvs` call not yet folded into `cycles`."""
         return self.work / "fvs_cycles.parts"
-
-
-class FvsCannotRun(RuntimeError):
-    """FVS itself is missing or broken, as opposed to a few stands it cannot grow."""
 
 
 def check_fvs_bin(fvs_bin: Path) -> None:
@@ -452,19 +473,27 @@ def merge_harvest_year_rows(df: pd.DataFrame) -> pd.DataFrame:
     return merged.reset_index()
 
 
-def cycles_of_run(run_hash: str, plt: str, rows: list[dict]) -> pd.DataFrame | None:
-    """One run's `FVS_Summary2` rows as its cycle rows, or `None` if a cycle is missing."""
-    df = pd.DataFrame(rows)
-    df["run_hash"] = run_hash
-    df["PLT_CN"] = plt
-    df["prescription"] = run_hash          # merge_harvest_year_rows keys on this column
+def cycles_of_runs(runs: list[tuple[str, str, list[dict]]]) -> dict[str, pd.DataFrame | None]:
+    """Each ``(run_hash, PLT_CN, FVS_Summary2 rows)`` as its cycle rows, `None` if one is missing.
+
+    Many runs share one pass over a frame: a frame per run costs more than FVSjl's growing it.
+    """
+    df = pd.DataFrame([{**row, "run_hash": h, "PLT_CN": plt} for h, plt, rows in runs
+                       for row in rows])
+    df["prescription"] = df["run_hash"]    # merge_harvest_year_rows keys on this column
     df = merge_harvest_year_rows(df)
     df = df[df["Year"] >= INV_YEAR].copy()
     df["cycle"] = ((df["Year"] - INV_YEAR) // CYCLE_YEARS).astype(int)
-    if set(df["cycle"]) != set(range(NUM_CYCLE + 1)):
-        return None
-    return df.rename(columns={"Year": "calendar_year", "RMCuFt": "removed_merch_cuft_per_ac"})[
+    df = df.rename(columns={"Year": "calendar_year", "RMCuFt": "removed_merch_cuft_per_ac"})[
         CYCLE_COLUMNS]
+    grid = set(range(NUM_CYCLE + 1))
+    whole = {h: g for h, g in df.groupby("run_hash", sort=False) if set(g["cycle"]) == grid}
+    return {h: whole.get(h) for h, _, _ in runs}
+
+
+def cycles_of_run(run_hash: str, plt: str, rows: list[dict]) -> pd.DataFrame | None:
+    """One run's `FVS_Summary2` rows as its cycle rows, or `None` if a cycle is missing."""
+    return cycles_of_runs([(run_hash, plt, rows)])[run_hash]
 
 
 def _run_and_reduce(args: tuple[str, str, str, str, str]) -> tuple[str, str | None,
@@ -476,6 +505,52 @@ def _run_and_reduce(args: tuple[str, str, str, str, str]) -> tuple[str, str | No
         return h, err, None
     cycles = cycles_of_run(h, plt, rows)
     return h, (None if cycles is not None else "incomplete cycle grid"), cycles
+
+
+Result = tuple[str, str | None, pd.DataFrame | None]      # run hash, error, its cycle rows
+
+
+def _fortran_results(tasks: list[tuple[str, str, str, str, str]], workers: int) -> Iterator[Result]:
+    pool = ProcessPoolExecutor(max_workers=workers)
+    try:
+        # No list of futures is kept: a finished future holds its run's rows, so keeping them
+        # all would hold every run in memory however often the rows are checkpointed.
+        for fut in as_completed([pool.submit(_run_and_reduce, t) for t in tasks]):
+            result = fut.result()
+            del fut
+            yield result
+            del result
+    finally:
+        pool.shutdown(cancel_futures=True)     # nothing is left to cancel unless we stopped early
+
+
+def _fvsjl_results(tasks: list[tuple[str, str, str, str, str]], paths: RunPaths,
+                   workers: int) -> Iterator[Result]:
+    plt = {t[0]: t[1] for t in tasks}
+    batch: list[tuple[str, str, list[dict]]] = []
+
+    def reduced() -> Iterator[Result]:
+        for h, cycles in cycles_of_runs(batch).items() if batch else ():
+            yield h, None if cycles is not None else "incomplete cycle grid", cycles
+        batch.clear()
+
+    runs = fvsjl.run_jobs([(t[0], Path(t[2])) for t in tasks], paths.data_db, paths.fvsjl,
+                          workers, paths.fvsjl_log)
+    with contextlib.closing(runs):
+        for n, (h, err, rows) in enumerate(runs, start=1):
+            if err:
+                yield h, err, None
+            else:
+                batch.append((h, plt[h], rows))
+            if n <= TRIAL_RUNS or len(batch) >= REDUCE_RUNS:      # the trial runs are not kept waiting
+                yield from reduced()
+        yield from reduced()
+
+
+def _results(tasks: list, paths: RunPaths, workers: int) -> Iterator[Result]:
+    if paths.engine is FvsEngineKind.FVSJL:
+        return _fvsjl_results(tasks, paths, workers)
+    return _fortran_results(tasks, workers)
 
 
 def _read_cycles(path: Path) -> pd.DataFrame:
@@ -522,6 +597,10 @@ def _record_failures(paths: RunPaths, failures: list[dict]) -> None:
         paths.failures, index=False)
 
 
+def _still_works(task: tuple[str, str, str, str, str], paths: RunPaths) -> bool:
+    return all(err is None for _, err, _ in _results([task], paths, 1))
+
+
 def run_fvs(keyfiles: dict[str, str], plt_of: dict[str, str], paths: RunPaths,
             workers: int, checkpoint_runs: int = CHECKPOINT_RUNS) -> None:
     """Run every keyfile not yet in ``paths.cycles``; append its cycles and any failures.
@@ -538,12 +617,12 @@ def run_fvs(keyfiles: dict[str, str], plt_of: dict[str, str], paths: RunPaths,
     """
     have = _cached_runs(paths)
     todo = sorted(set(keyfiles) - have)
-    log.info("FVS: %d distinct runs, %d cached, %d to run on %d workers",
-             len(keyfiles), len(set(keyfiles) & have), len(todo), workers)
+    log.info("FVS (%s): %d distinct runs, %d cached, %d to run on %d workers",
+             paths.engine.value, len(keyfiles), len(set(keyfiles) & have), len(todo), workers)
     if not todo:
         _fold_parts(paths)
         return
-    check_fvs_bin(paths.fvs_bin)
+    paths.check_engine()
     paths.keyfiles.mkdir(parents=True, exist_ok=True)
 
     def task(h: str) -> tuple[str, str, str, str, str]:
@@ -559,13 +638,8 @@ def run_fvs(keyfiles: dict[str, str], plt_of: dict[str, str], paths: RunPaths,
 
     failures, incomplete, pending = [], [], []
     proven = False                         # FVS has worked at least once in this call
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        # No list of futures is kept: a finished future holds its run's rows, so keeping them
-        # all would hold every run in memory however often the rows are checkpointed.
-        done = as_completed([pool.submit(_run_and_reduce, t) for t in tasks])
-        for n, fut in enumerate(done, start=1):
-            h, err, cycles = fut.result()
-            del fut
+    with contextlib.closing(_results(tasks, paths, workers)) as results:
+        for n, (h, err, cycles) in enumerate(results, start=1):
             if err == "incomplete cycle grid":
                 incomplete.append(h)
             elif err:
@@ -573,9 +647,9 @@ def run_fvs(keyfiles: dict[str, str], plt_of: dict[str, str], paths: RunPaths,
             else:
                 pending.append(cycles)
                 proven = True
+            del cycles
             if not proven and n == min(TRIAL_RUNS, len(tasks)):
-                if worked_before is None or _run_and_reduce(task(worked_before))[1]:
-                    pool.shutdown(cancel_futures=True)
+                if worked_before is None or not _still_works(task(worked_before), paths):
                     failures += [{"run_hash": i, "error": "incomplete cycle grid"}
                                  for i in incomplete]
                     _record_failures(paths, failures)

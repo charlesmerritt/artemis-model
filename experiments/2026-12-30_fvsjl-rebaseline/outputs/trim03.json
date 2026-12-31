@@ -1,0 +1,15 @@
+{
+  "runs": 39461,
+  "fvssn_rows": 473496,
+  "fvsjl_rows": 473532,
+  "matched_rows": 473496,
+  "only_fvssn": [],
+  "only_fvsjl": [
+    "55dc689979fe722f5146",
+    "96adc4981a5226e8cf8d",
+    "c6928634db9e248c78f1"
+  ],
+  "final_mcuft_change": 9.19028901533725e-05,
+  "ghost_rows": 0,
+  "runs_identical": 15011
+}

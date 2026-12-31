@@ -864,6 +864,36 @@ def effective_move_probabilities(move_weights: dict) -> dict[str, float]:
     return {k: v / total for k, v in mw.items()}
 
 
+class SearchBackend(Enum):
+    """What runs the greedy seed and the search (`native_search` holds the Rust side).
+
+    ``python`` and ``rust`` give the same plan to the bit. ``rust_fast`` is about twice as fast
+    as ``rust`` and rounds differently, so it finds another plan of the same quality. ``auto``
+    is ``rust`` where the kernels are built, else ``python``.
+    """
+    AUTO = "auto"
+    PYTHON = "python"
+    RUST = "rust"
+    RUST_FAST = "rust_fast"
+
+    @property
+    def is_rust(self) -> bool:
+        return self in (SearchBackend.RUST, SearchBackend.RUST_FAST)
+
+    def resolve(self) -> SearchBackend:
+        """The backend that will run; `native_search.KernelsUnavailable` if it cannot."""
+        from pipeline.s3_management import native_search
+        if self is SearchBackend.AUTO:
+            if native_search.available():
+                return SearchBackend.RUST
+            log.warning("the Rust kernels are not built, so the slower Python search runs; "
+                        "same plan. Build them: %s", native_search.BUILD)
+            return SearchBackend.PYTHON
+        if self.is_rust:
+            native_search.load()
+        return self
+
+
 class StallRule(Enum):
     """Which temperature levels count toward `stall_temperature_levels`.
 
@@ -1079,7 +1109,7 @@ def evenflow_cost(viol: pd.DataFrame) -> float:
 
 def build_landscape(stands: pd.DataFrame, library: pd.DataFrame, cycles: pd.DataFrame,
                     cfg: dict, caps: dict, county_col: str = "county",
-                    ) -> tuple[Landscape, Objective, list[int]]:
+                    backend: SearchBackend = SearchBackend.PYTHON) -> tuple[Landscape, Objective, list[int]]:
     """Join `trajectory_library` options to their runs' cycles; fail on a lost stand.
 
     ``library`` is `enumerate_library`'s frame (``unit_id``, ``PLT_CN``, ``prescription``,
@@ -1096,6 +1126,9 @@ def build_landscape(stands: pd.DataFrame, library: pd.DataFrame, cycles: pd.Data
     if land.dropped_no_trajectory:
         raise AssertionError(f"{land.dropped_no_trajectory} stands lost every option")
     obj = Objective(land, caps, cfg)
+    if backend.is_rust:
+        from pipeline.s3_management import native_search
+        return land, obj, native_search.greedy_seed(land, stands, caps)
     return land, obj, greedy_seed(land, stands, caps)
 
 
@@ -1110,8 +1143,12 @@ def _search_one(seed: int) -> dict:
 
 
 def search(land: Landscape, obj: Objective, cfg: dict, greedy: list[int], seeds: list[int],
-           workers: int) -> tuple[dict, list[dict]]:
-    """Anneal once per seed from the greedy plan, in forked workers; the best and every run."""
+           workers: int, backend: SearchBackend = SearchBackend.PYTHON) -> tuple[dict, list[dict]]:
+    """Anneal once per seed from the greedy plan, in parallel; the best and every run."""
+    if backend.is_rust:
+        from pipeline.s3_management import native_search
+        return native_search.search(land, obj, cfg, greedy, seeds, workers,
+                                    exact=backend is SearchBackend.RUST)
     _STATE.update(land=land, obj=obj, cfg=cfg, greedy=greedy)
     # A collection in a worker writes the header of every tracked object it scans, which
     # copies the parent's pages (stands, library, the landscape's lists) into the worker.

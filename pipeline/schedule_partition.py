@@ -6,7 +6,7 @@ totals. Every objective term lies inside one unit, so the unit optima add up to 
 optimum, and a unit never reads another unit's state.
 
     uv run python -m pipeline.run schedule <run_dir> [--target-period P] [--targets <csv>]
-        [--unit 1 2] [--restarts R] [--workers N]
+        [--unit 1 2] [--restarts R] [--workers N] [--backend B]
     uv run python -m pipeline.run schedule-merge <run_dir> [--targets <csv>]
 
 The targets are the run's own counties' (`pipeline.run_area`): the committed table for their
@@ -155,14 +155,16 @@ while Path(f"/proc/{root}").exists() and not out.with_suffix(".stop").exists():
 
 def schedule_unit(run_dir: Path, unitcd: str, stands: pd.DataFrame, targets: pd.DataFrame,
                   cfg: dict, restarts: int, workers: int, inputs_hash: str,
-                  targets_path: Path) -> dict:
+                  targets_path: Path, backend: annealer.SearchBackend) -> dict:
     out = run_dir / SCHEDULE_DIR / unitcd
     period = tn.Period(cfg["target_period"])
     state = str(targets["state_fips"].iloc[0])
     config_hash = hashlib.sha256(json.dumps(
         {"anneal": cfg["anneal"], "objectives": cfg["objectives"], "period": period.value,
          "cost_form": cfg["cost_form"].value, "min_target_cuft": cfg["min_target_cuft"],
-         "dimensions": cfg["dimensions"], "restarts": restarts, "seed": cfg["seed"]},
+         "dimensions": cfg["dimensions"], "restarts": restarts, "seed": cfg["seed"],
+         # The other backends agree to the bit, so changing between them redoes nothing.
+         **({"backend": backend.value} if backend is annealer.SearchBackend.RUST_FAST else {})},
         sort_keys=True, default=str).encode()).hexdigest()[:16]
     done = out / "summary.json"
     if done.exists():
@@ -179,7 +181,7 @@ def schedule_unit(run_dir: Path, unitcd: str, stands: pd.DataFrame, targets: pd.
         cycles = pd.read_csv(run_dir / "fvs_cycles.csv.gz", dtype={"PLT_CN": str})
         cycles = cycles[cycles["run_hash"].isin(set(library["run_hash"]))]
         land, obj, greedy = annealer.build_landscape(unit_stands, library, cycles, cfg, caps,
-                                                     county_col="county_fips")
+                                                     county_col="county_fips", backend=backend)
         del library, cycles
         build_seconds = time.perf_counter() - t0
         log.info("schedule: unit %s landscape, %d stands, built in %.0f s", unitcd, land.n,
@@ -189,7 +191,7 @@ def schedule_unit(run_dir: Path, unitcd: str, stands: pd.DataFrame, targets: pd.
         base = unit_seed(cfg["seed"], state, unitcd)
         seeds = [base + i for i in range(restarts)]
         t = time.perf_counter()
-        best, results = annealer.search(land, obj, cfg, greedy, seeds, workers)
+        best, results = annealer.search(land, obj, cfg, greedy, seeds, workers, backend)
         search_seconds = time.perf_counter() - t
     viol = obj.violation_vector(best["choice"])     # resets obj to the best plan
     evenflow = obj._dim_cost()                       # the weighted-free harvest term
@@ -210,6 +212,7 @@ def schedule_unit(run_dir: Path, unitcd: str, stands: pd.DataFrame, targets: pd.
         "counties": land.counties, "owner_groups": land.owners, "restarts": restarts,
         "cooling_factor": cfg["anneal"]["cooling_factor"], "cost_form": cfg["cost_form"].value,
         "min_target_cuft": cfg["min_target_cuft"], "target_period": period.value,
+        "backend": backend.value,
         "options_per_stand": sum(map(len, land.options)) / land.n,
         "best_seed": best["seed"], "objective_best": best["objective"],
         "objective_greedy": greedy_objective, "evenflow_cost": evenflow,
@@ -226,13 +229,16 @@ def schedule_unit(run_dir: Path, unitcd: str, stands: pd.DataFrame, targets: pd.
 
 
 def schedule_survey_units(run_dir: Path, targets_path: Path | None, cfg: dict, restarts: int,
-                          workers: int, units: list[str] | None) -> list[dict]:
+                          workers: int, units: list[str] | None,
+                          backend: annealer.SearchBackend = annealer.SearchBackend.AUTO,
+                          ) -> list[dict]:
     """Schedule the run's survey units (or ``units``) against its own counties' targets.
 
     ``targets_path`` replaces the committed table. With no ``units`` the plans are merged too.
     """
     from pipeline.run import read_stands
 
+    backend = backend.resolve()
     stands = read_stands(run_dir)
     held = run_area.run_counties(run_dir, stands)
     targets_path = targets_path or run_area.target_table(held)
@@ -249,7 +255,7 @@ def schedule_survey_units(run_dir: Path, targets_path: Path | None, cfg: dict, r
            file_hash(run_dir / fs.OVERRIDES) if (run_dir / fs.OVERRIDES).exists() else ""]
     ).encode()).hexdigest()[:16]
     done = [schedule_unit(run_dir, u, stands, targets, cfg, restarts, workers, inputs_hash,
-                          Path(targets_path)) for u in chosen]
+                          Path(targets_path), backend) for u in chosen]
     if units is None:
         merge(run_dir, targets_path)
     return done
